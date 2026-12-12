@@ -16,8 +16,8 @@ from services.player_service import (
     set_vote,
     clear_votes,
     get_vote_result,
-    kill_player,
-    get_role_text,
+    kill_player_by_user_id,
+    get_player_by_user_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,19 +47,22 @@ def begin_meeting():
 # 投票登録
 # =====================================
 
-def register_vote(user_id, target_name):
-    """投票を登録する。"""
+def register_vote(user_id, target_user_id):
+    """LINEユーザーIDを使って投票を登録する。"""
 
     if not is_meeting_active():
         return False
 
-    result = set_vote(user_id, target_name)
+    user_id = str(user_id)
+    target_user_id = str(target_user_id)
+
+    result = set_vote(user_id, target_user_id)
 
     if result:
         logger.info(
-            "投票登録: user_id=%s target=%s",
+            "投票登録: voter=%s target=%s",
             user_id,
-            target_name
+            target_user_id,
         )
 
     return result
@@ -99,13 +102,13 @@ def finish_meeting():
         return "会議はすでに終了しています。"
 
     # 投票結果を取得
-    result = get_vote_result()
+    target_user_id = get_vote_result()
 
     # 二重集計を防ぐため、最初に会議を終了する
     stop_meeting()
 
     # 有効な投票がなかった場合
-    if not result:
+    if not target_user_id:
         return (
             "🗳️ 投票結果\n\n"
             "有効な投票がありませんでした。\n"
@@ -113,43 +116,64 @@ def finish_meeting():
         )
 
     # 同票の場合はスキップ
-    if result == "__SKIP__":
+    if target_user_id == "__SKIP__":
         return (
             "🗳️ 投票結果\n\n"
             "最多得票が同数だったため、スキップになりました。\n"
             "誰も追放されませんでした。"
         )
 
-    # 追放対象の役職を取得
-    role = get_role_text(result)
+    # 追放対象をLINEユーザーIDで取得
+    target = get_player_by_user_id(target_user_id)
 
-    if role is None:
+    if not target:
+        return (
+            "🗳️ 投票結果\n\n"
+            "追放対象のプレイヤーを確認できませんでした。\n"
+            "誰も追放されませんでした。"
+        )
+
+    if target["alive"] != "TRUE":
+        return (
+            "🗳️ 投票結果\n\n"
+            f"{target['displayName']} はすでに死亡しています。\n"
+            "誰も追放されませんでした。"
+        )
+
+    # 追放対象の役職を取得
+    role = str(target.get("role", "")).lower()
+
+    if role not in ("imposter", "crew"):
         return (
             "🗳️ 投票結果\n\n"
             "追放対象の役職を確認できませんでした。\n"
             "誰も追放されませんでした。"
         )
 
-    # 追放対象を死亡状態にする
-    killed = kill_player(result)
+    # LINEユーザーIDで追放処理
+    killed = kill_player_by_user_id(target_user_id)
 
     if not killed:
         return (
             "🗳️ 投票結果\n\n"
-            f"{result} の追放処理に失敗しました。\n"
+            f"{target['displayName']} の追放処理に失敗しました。\n"
             "誰も追放されませんでした。"
         )
 
-    if str(role).lower() == "imposter":
+    if role == "imposter":
         role_text = "チンポスター"
     else:
         role_text = "アナルー"
 
-    logger.info("会議による追放: %s", result)
+    logger.info(
+        "会議による追放: %s (%s)",
+        target["displayName"],
+        target_user_id,
+    )
 
     return (
         "🗳️ 投票結果\n\n"
-        f"{result} が追放されました。\n\n"
-        f"{result} は\n"
+        f"{target['displayName']} が追放されました。\n\n"
+        f"{target['displayName']} は\n"
         f"{role_text}でした。"
     )
