@@ -1,266 +1,373 @@
+
 import json
+import logging
 import random
 
-from config.sheets import (
-    tasks_sheet,
-    players_sheet,
-    game_state_sheet,
-)
+from config.supabase_client import supabase
 
+logger = logging.getLogger(__name__)
+
+
+# =====================================
+# 有効なタスク一覧を取得
+# =====================================
 
 def get_enabled_tasks():
-    """有効になっているタスクを取得する。"""
-    result = []
+    """
+    Supabaseのtasksテーブルから
+    有効になっているタスク名を取得する。
+    """
 
-    for row in tasks_sheet.get_all_records():
-        enabled = str(
-            row.get("enabled", "")
-        ).strip().upper()
+    response = (
+        supabase
+        .table("tasks")
+        .select("name")
+        .eq("enabled", True)
+        .order("id")
+        .execute()
+    )
 
-        if enabled in ("TRUE", "1", "YES"):
-            task_name = str(
-                row.get("task", "")
-            ).strip()
+    return [
+        row["name"]
+        for row in (response.data or [])
+        if row.get("name")
+    ]
 
-            if task_name:
-                result.append(task_name)
 
-    return result
-
+# =====================================
+# タスク割り当て
+# =====================================
 
 def assign_tasks(count=3):
-    """タスクをランダムに割り当てる。"""
-    tasks = get_enabled_tasks()
+    """
+    有効なタスクから指定数をランダムに割り当てる。
+    """
+
+    available_tasks = get_enabled_tasks()
+
+    if not available_tasks:
+        return []
+
+    actual_count = min(
+        int(count),
+        len(available_tasks)
+    )
+
+    return random.sample(
+        available_tasks,
+        actual_count
+    )
+
+
+# =====================================
+# タスクデータのJSON変換
+# =====================================
+
+def encode_tasks(tasks):
+    """
+    タスク一覧をJSON文字列に変換する。
+    """
+
+    records = [
+        {
+            "name": task,
+            "completed": False
+        }
+        for task in tasks
+    ]
+
+    return json.dumps(
+        {"items": records},
+        ensure_ascii=False
+    )
+
+
+# =====================================
+# タスクデータの読み込み
+# =====================================
+
+def _decode_task_records(tasks):
+    """
+    JSON形式のタスクデータを読み込む。
+
+    旧形式のパイプ区切り文字列にも対応する。
+    """
 
     if not tasks:
         return []
 
-    return random.sample(
-        tasks,
-        min(count, len(tasks)),
-    )
-
-
-def encode_tasks(tasks):
-    """タスク一覧をJSON文字列に変換する。"""
-    return json.dumps(
-        {
-            "items": [
-                {
-                    "name": task,
-                    "completed": False,
-                }
-                for task in tasks
-            ]
-        },
-        ensure_ascii=False,
-    )
-
-
-def _decode_task_records(task_text):
-    """保存されたタスク情報を読み込む。"""
-    if not task_text:
-        return []
-
-    try:
-        data = json.loads(task_text)
-
-        if (
-            isinstance(data, dict)
-            and isinstance(data.get("items"), list)
-        ):
+    # 文字列の場合はJSONとして読み込む
+    if isinstance(tasks, str):
+        try:
+            tasks = json.loads(tasks)
+        except (json.JSONDecodeError, TypeError):
+            # 旧形式への互換対応
             return [
                 {
-                    "name": str(item.get("name", "")),
-                    "completed": bool(
-                        item.get("completed", False)
-                    ),
+                    "name": name.strip(),
+                    "completed": False
                 }
-                for item in data["items"]
+                for name in tasks.split("|")
+                if name.strip()
             ]
 
-    except (json.JSONDecodeError, TypeError):
-        pass
+    # JSONオブジェクト
+    if isinstance(tasks, dict):
+        items = tasks.get("items", [])
 
-    # 旧形式のタスクデータにも対応する
-    return [
-        {
-            "name": name,
-            "completed": False,
-        }
-        for name in task_text.split("|")
-        if name
-    ]
+    # リスト形式
+    elif isinstance(tasks, list):
+        items = tasks
 
-
-def _get_player_row(user_id):
-    """ユーザーIDに対応するplayersシートの行を取得する。"""
-    values = players_sheet.get_all_values()
-
-    if not values:
-        return None, None, None
-
-    headers = values[0]
-
-    if "userId" not in headers:
-        raise ValueError(
-            "playersシートにuserId列がありません。"
-        )
-
-    user_id_column = headers.index("userId")
-
-    for row_number, row in enumerate(values[1:], start=2):
-        if (
-            len(row) > user_id_column
-            and row[user_id_column] == str(user_id)
-        ):
-            row_data = {
-                headers[index]: (
-                    row[index]
-                    if index < len(row)
-                    else ""
-                )
-                for index in range(len(headers))
-            }
-
-            return row_number, headers, row_data
-
-    return None, headers, None
-
-
-def get_player_tasks(user_id):
-    """指定ゲイのタスク名一覧を取得する。"""
-    _, _, player = _get_player_row(user_id)
-
-    if not player:
+    else:
         return []
 
-    records = _decode_task_records(
-        player.get("tasks", "")
+    if not isinstance(items, list):
+        return []
+
+    records = []
+
+    for item in items:
+        if isinstance(item, str):
+            records.append({
+                "name": item,
+                "completed": False
+            })
+
+        elif isinstance(item, dict):
+            name = item.get("name")
+
+            if not name:
+                continue
+
+            records.append({
+                "name": str(name),
+                "completed": bool(
+                    item.get("completed", False)
+                )
+            })
+
+    return records
+
+
+# =====================================
+# プレイヤーのタスク取得
+# =====================================
+
+def get_player_tasks(user_id):
+    """
+    指定したプレイヤーのタスク一覧を取得する。
+    """
+
+    user_id = str(user_id)
+
+    response = (
+        supabase
+        .table("players")
+        .select("tasks")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
     )
 
+    if not response.data:
+        return []
+
+    return _decode_task_records(
+        response.data[0].get("tasks")
+    )
+
+
+# =====================================
+# 完了済みタスク番号取得
+# =====================================
+
+def get_completed_task_numbers(user_id):
+    """
+    完了済みタスクの番号を取得する。
+    番号は1から始まる。
+    """
+
+    tasks = get_player_tasks(user_id)
+
     return [
-        item["name"]
-        for item in records
+        index
+        for index, task in enumerate(tasks, start=1)
+        if task.get("completed")
     ]
 
 
-def get_completed_task_numbers(user_id):
-    """指定ゲイの完了済みタスク番号を取得する。"""
-    _, _, player = _get_player_row(user_id)
-
-    if not player:
-        return set()
-
-    records = _decode_task_records(
-        player.get("tasks", "")
-    )
-
-    return {
-        index
-        for index, item in enumerate(records, start=1)
-        if item["completed"]
-    }
-
+# =====================================
+# 完了済みタスク数取得
+# =====================================
 
 def get_completed_count(user_id):
-    """指定ゲイの完了済みタスク数を取得する。"""
-    return len(
-        get_completed_task_numbers(user_id)
+    """
+    指定したプレイヤーの完了済みタスク数を取得する。
+    """
+
+    tasks = get_player_tasks(user_id)
+
+    return sum(
+        1
+        for task in tasks
+        if task.get("completed")
     )
 
+
+# =====================================
+# 全体の完了タスク数を加算
+# =====================================
 
 def _increment_global_completed_tasks():
-    """全体のタスク達成数を1増やす。"""
-    values = game_state_sheet.get_all_values()
+    """
+    game_stateのcompletedTasksを1増やす。
+    """
 
-    if not values:
-        raise ValueError(
-            "game_stateシートが空です。"
-        )
-
-    headers = values[0]
-
-    if "key" not in headers or "value" not in headers:
-        raise ValueError(
-            "game_stateシートにはkeyとvalue列が必要です。"
-        )
-
-    key_column = headers.index("key") + 1
-    value_column = headers.index("value") + 1
-
-    for row_number, row in enumerate(values[1:], start=2):
-        if (
-            len(row) >= key_column
-            and row[key_column - 1] == "completedTasks"
-        ):
-            current = 0
-
-            if (
-                len(row) >= value_column
-                and row[value_column - 1]
-            ):
-                current = int(
-                    row[value_column - 1]
-                )
-
-            game_state_sheet.update_cell(
-                row_number,
-                value_column,
-                current + 1,
-            )
-
-            return
-
-    # completedTasksが存在しない場合は新規作成
-    game_state_sheet.append_row(
-        ["completedTasks", "1"],
-        value_input_option="USER_ENTERED",
+    response = (
+        supabase
+        .table("game_state")
+        .select("value")
+        .eq("key", "completedTasks")
+        .limit(1)
+        .execute()
     )
 
+    if response.data:
+        current_value = int(
+            response.data[0].get("value") or 0
+        )
+
+        new_value = current_value + 1
+
+        supabase.table("game_state").update({
+            "value": str(new_value)
+        }).eq(
+            "key", "completedTasks"
+        ).execute()
+
+    else:
+        supabase.table("game_state").insert({
+            "key": "completedTasks",
+            "value": "1"
+        }).execute()
+
+    logger.info(
+        "全体タスク完了数を更新しました"
+    )
+
+
+# =====================================
+# タスク完了処理
+# =====================================
 
 def complete_task(user_id, task_number):
     """
-    タスクを完了済みにする。
+    指定したプレイヤーのタスクを完了状態にする。
 
-    アナルーのタスク完了時だけ全体の達成数を増やす。
-    チンポスターの偽タスクは個人の完了数だけ更新する。
-
-    戻り値:
-        None  : ゲイがいない、または番号が不正
-        False : すでに完了済み
-        int   : 完了後の個人タスク数
+    戻り値：
+    None  = プレイヤーが存在しない、または番号が不正
+    False = すでに完了している
+    int   = 完了後のタスク数
     """
-    row_number, headers, player = _get_player_row(user_id)
 
-    if not player:
+    user_id = str(user_id)
+
+    try:
+        task_number = int(task_number)
+    except (TypeError, ValueError):
         return None
 
-    if (
-        "tasks" not in headers
-        or "completedTasks" not in headers
-    ):
-        raise ValueError(
-            "playersシートにtasksとcompletedTasks列が必要です。"
-        )
+    if task_number < 1:
+        return None
 
-    records = _decode_task_records(
-        player.get("tasks", "")
+    # プレイヤー取得
+    response = (
+        supabase
+        .table("players")
+        .select("user_id, role, tasks, completed_tasks")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
     )
 
-    if task_number < 1 or task_number > len(records):
+    if not response.data:
         return None
 
-    item = records[task_number - 1]
+    player = response.data[0]
 
-    if item["completed"]:
+    # タスク一覧取得
+    tasks = _decode_task_records(
+        player.get("tasks")
+    )
+
+    if task_number > len(tasks):
+        return None
+
+    # 対象タスク
+    target_task = tasks[task_number - 1]
+
+    # 二重完了防止
+    if target_task["completed"]:
         return False
 
-    # 個人のタスクは、アナルー・チンポスターのどちらも完了扱いにする
-    item["completed"] = True
+    # 完了状態に変更
+    target_task["completed"] = True
 
-    tasks_column = headers.index("tasks") + 1
-    completed_column = headers.index("completedTasks") + 1
+    completed_count = sum(
+        1
+        for task in tasks
+        if task["completed"]
+    )
+
+    # SupabaseのJSONBへ保存
+    supabase.table("players").update({
+        "tasks": {
+            "items": tasks
+        },
+        "completed_tasks": completed_count
+    }).eq(
+        "user_id", user_id
+    ).execute()
+
+    # クルーのタスクだけ全体進捗に加算
+    if player.get("role") == "crew":
+        _increment_global_completed_tasks()
+
+    logger.info(
+        "タスク完了: user_id=%s task=%s",
+        user_id,
+        task_number
+    )
+
+    return completed_count
+
+
+# =====================================
+# タスク一覧メッセージ作成
+# =====================================
+
+def build_task_message(tasks):
+    """
+    タスク一覧をLINE送信用の文章にする。
+    """
+
+    records = _decode_task_records(tasks)
+
+    if not records:
+        return "現在、割り当てられているタスクはありません。"
+
+    lines = ["【タスク一覧】"]
+
+    for index, task in enumerate(records, start=1):
+        if task["completed"]:
+            status = "完了"
+        else:
+            status = "未完了"
+
+        lines.append(
+            f"{index}. {task['name']} [{status}]"
+        )
 
     completed_count = sum(
         1
@@ -268,50 +375,9 @@ def complete_task(user_id, task_number):
         if task["completed"]
     )
 
-    players_sheet.update_cell(
-        row_number,
-        tasks_column,
-        json.dumps(
-            {"items": records},
-            ensure_ascii=False,
-        ),
+    lines.append("")
+    lines.append(
+        f"進捗：{completed_count}/{len(records)}"
     )
-
-    players_sheet.update_cell(
-        row_number,
-        completed_column,
-        completed_count,
-    )
-
-    # アナルーのタスクだけ全体の達成数に加算する
-    role = str(
-        player.get("role", "")
-    ).strip().lower()
-
-    if role == "crew":
-        _increment_global_completed_tasks()
-
-    return completed_count
-
-
-def build_task_message(tasks, completed_numbers=None):
-    """タスク一覧のメッセージを作成する。"""
-    completed_numbers = completed_numbers or set()
-
-    lines = [
-        "📋 あなたのタスク",
-        "",
-    ]
-
-    for number, task in enumerate(tasks, start=1):
-        status = (
-            "✅ 完了"
-            if number in completed_numbers
-            else "⬜ 未完了"
-        )
-
-        lines.append(
-            f"{number}. {task}　{status}"
-        )
 
     return "\n".join(lines)
