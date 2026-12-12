@@ -1,226 +1,310 @@
-from config.sheets import spreadsheet
+
+import json
+import logging
+
+from config.supabase_client import supabase
+
+logger = logging.getLogger(__name__)
 
 
-players_sheet = spreadsheet.worksheet("players")
+# =====================================
+# 内部処理
+# =====================================
 
+def _convert_player(row):
+    """
+    Supabaseのデータを既存コードと互換性のある形式に変換する。
+    """
+
+    tasks = row.get("tasks")
+
+    if tasks is None:
+        tasks = {"items": []}
+
+    if isinstance(tasks, str):
+        try:
+            tasks = json.loads(tasks)
+        except (json.JSONDecodeError, TypeError):
+            tasks = {"items": []}
+
+    return {
+        "userId": str(row.get("user_id") or ""),
+        "displayName": str(row.get("display_name") or ""),
+        "role": str(row.get("role") or ""),
+        "alive": "TRUE" if row.get("alive") else "FALSE",
+        "tasks": json.dumps(tasks, ensure_ascii=False),
+        "completedTasks": int(row.get("completed_tasks") or 0),
+        "vote": row.get("vote")
+    }
+
+
+def _get_player_rows():
+    response = (
+        supabase
+        .table("players")
+        .select("*")
+        .order("created_at")
+        .execute()
+    )
+
+    return response.data or []
+
+
+# =====================================
+# プレイヤー一覧取得
+# =====================================
 
 def get_players():
-    """全ゲイを取得する。"""
-    return players_sheet.get_all_records()
+    rows = _get_player_rows()
 
+    return [
+        _convert_player(row)
+        for row in rows
+    ]
+
+
+# =====================================
+# 生存プレイヤー一覧取得
+# =====================================
 
 def get_alive_players():
-    """生存しているゲイだけを取得する。"""
-    players = get_players()
-    result = []
+    response = (
+        supabase
+        .table("players")
+        .select("*")
+        .eq("alive", True)
+        .order("created_at")
+        .execute()
+    )
 
-    for player in players:
-        if str(player.get("alive", "")).upper() == "TRUE":
-            result.append(player)
+    return [
+        _convert_player(row)
+        for row in (response.data or [])
+    ]
 
-    return result
 
+# =====================================
+# 表示名からプレイヤー取得
+# =====================================
 
 def get_player_by_name(display_name):
-    """表示名からゲイを取得する。"""
-    players = get_players()
+    display_name = str(display_name).strip()
 
-    for player in players:
-        if str(player.get("displayName", "")) == str(display_name):
-            return player
+    response = (
+        supabase
+        .table("players")
+        .select("*")
+        .eq("display_name", display_name)
+        .limit(1)
+        .execute()
+    )
 
-    return None
+    if not response.data:
+        return None
 
+    return _convert_player(response.data[0])
+
+
+# =====================================
+# LINEユーザーIDからプレイヤー取得
+# =====================================
 
 def get_player_by_user_id(user_id):
-    """LINEユーザーIDからゲイを取得する。"""
-    players = get_players()
+    user_id = str(user_id)
 
-    for player in players:
-        if str(player.get("userId", "")) == str(user_id):
-            return player
+    response = (
+        supabase
+        .table("players")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
 
-    return None
+    if not response.data:
+        return None
 
+    return _convert_player(response.data[0])
+
+
+# =====================================
+# 生存確認
+# =====================================
 
 def is_player_alive(user_id):
-    """指定したユーザーが生存しているか確認する。"""
     player = get_player_by_user_id(user_id)
 
     if not player:
         return False
 
-    return str(player.get("alive", "")).upper() == "TRUE"
+    return player["alive"] == "TRUE"
 
+
+# =====================================
+# プレイヤー全削除
+# =====================================
 
 def clear_players():
-    """ゲイ一覧を初期化する。"""
-    players_sheet.clear()
+    """
+    現在のゲームのプレイヤー情報を全削除する。
+    """
 
-    players_sheet.append_row(
-        [
-            "userId",
-            "displayName",
-            "role",
-            "alive",
-            "tasks",
-            "completedTasks",
-            "vote",
-        ]
+    supabase.table("players").delete().neq(
+        "user_id", ""
+    ).execute()
+
+    logger.info("プレイヤー情報を全削除しました")
+
+
+# =====================================
+# プレイヤー追加
+# =====================================
+
+def add_player(
+    user_id,
+    display_name,
+    role,
+    tasks=None
+):
+    """
+    ゲームにプレイヤーを追加する。
+    """
+
+    user_id = str(user_id)
+
+    if tasks is None:
+        tasks_data = {"items": []}
+
+    elif isinstance(tasks, str):
+        try:
+            tasks_data = json.loads(tasks)
+        except (json.JSONDecodeError, TypeError):
+            tasks_data = {"items": []}
+
+    elif isinstance(tasks, dict):
+        tasks_data = tasks
+
+    else:
+        tasks_data = {"items": []}
+
+    data = {
+        "user_id": user_id,
+        "display_name": str(display_name),
+        "role": str(role),
+        "alive": True,
+        "tasks": tasks_data,
+        "completed_tasks": 0,
+        "vote": None
+    }
+
+    response = (
+        supabase
+        .table("players")
+        .insert(data)
+        .execute()
     )
 
-
-def add_player(user_id, display_name, role, tasks):
-    """ゲイを登録する。"""
-    players_sheet.append_row(
-        [
-            user_id,
-            display_name,
-            role,
-            "TRUE",
-            tasks,
-            "0",
-            "",
-        ]
+    logger.info(
+        "プレイヤー追加: %s (%s)",
+        display_name,
+        user_id
     )
 
+    return response.data[0] if response.data else None
+
+
+# =====================================
+# プレイヤーを死亡状態にする
+# =====================================
 
 def kill_player(display_name):
-    """
-    表示名でゲイを探し、死亡状態にする。
-    対象が見つからない場合や、すでに死亡している場合はFalseを返す。
-    """
-    values = players_sheet.get_all_values()
+    display_name = str(display_name).strip()
 
-    if not values:
+    response = (
+        supabase
+        .table("players")
+        .update({"alive": False})
+        .eq("display_name", display_name)
+        .eq("alive", True)
+        .execute()
+    )
+
+    if not response.data:
         return False
 
-    headers = values[0]
+    logger.info(
+        "プレイヤー死亡: %s",
+        display_name
+    )
 
-    if "displayName" not in headers or "alive" not in headers:
-        raise ValueError(
-            "playersシートにdisplayName列とalive列が必要です。"
-        )
+    return True
 
-    name_column = headers.index("displayName")
-    alive_column = headers.index("alive")
 
-    for row_number, row in enumerate(values[1:], start=2):
-        display_name_in_row = (
-            row[name_column]
-            if len(row) > name_column
-            else ""
-        )
-
-        alive_value = (
-            row[alive_column]
-            if len(row) > alive_column
-            else ""
-        )
-
-        if display_name_in_row != str(display_name):
-            continue
-
-        if str(alive_value).upper() != "TRUE":
-            return False
-
-        players_sheet.update_cell(
-            row_number,
-            alive_column + 1,
-            "FALSE",
-        )
-
-        return True
-
-    return False
-
+# =====================================
+# 投票登録
+# =====================================
 
 def set_vote(user_id, target_name):
-    """投票先を記録する。"""
-    values = players_sheet.get_all_values()
+    user_id = str(user_id)
 
-    if not values:
-        return
+    response = (
+        supabase
+        .table("players")
+        .update({"vote": str(target_name)})
+        .eq("user_id", user_id)
+        .eq("alive", True)
+        .execute()
+    )
 
-    headers = values[0]
+    return bool(response.data)
 
-    if "userId" not in headers or "vote" not in headers:
-        raise ValueError(
-            "playersシートにuserId列とvote列が必要です。"
-        )
 
-    user_id_column = headers.index("userId")
-    vote_column = headers.index("vote")
-
-    for row_number, row in enumerate(values[1:], start=2):
-        player_user_id = (
-            row[user_id_column]
-            if len(row) > user_id_column
-            else ""
-        )
-
-        if player_user_id == str(user_id):
-            players_sheet.update_cell(
-                row_number,
-                vote_column + 1,
-                target_name,
-            )
-
-            return
-
+# =====================================
+# 投票全削除
+# =====================================
 
 def clear_votes():
-    """全ゲイの投票を消去する。"""
-    values = players_sheet.get_all_values()
+    supabase.table("players").update({
+        "vote": None
+    }).neq(
+        "user_id", ""
+    ).execute()
 
-    if not values:
-        return
 
-    headers = values[0]
-
-    if "vote" not in headers:
-        raise ValueError(
-            "playersシートにvote列が必要です。"
-        )
-
-    vote_column = headers.index("vote") + 1
-
-    for row_number in range(2, len(values) + 1):
-        players_sheet.update_cell(
-            row_number,
-            vote_column,
-            "",
-        )
-
+# =====================================
+# 投票結果取得
+# =====================================
 
 def get_vote_result():
     """
-    生存ゲイの投票結果を集計する。
+    生存プレイヤーの投票を集計する。
 
-    戻り値:
-    - None: 有効な投票がない
-    - "__SKIP__": 最高得票が同数
-    - それ以外: 追放対象の表示名
+    投票なし：None
+    同票：__SKIP__
+    それ以外：最多得票者の表示名
     """
+
     players = get_alive_players()
-    votes = {}
 
-    for player in players:
-        target = str(player.get("vote", "")).strip()
-
-        if not target:
-            continue
-
-        votes[target] = votes.get(target, 0) + 1
+    votes = [
+        player["vote"]
+        for player in players
+        if player.get("vote")
+    ]
 
     if not votes:
         return None
 
-    max_votes = max(votes.values())
+    vote_counts = {}
+
+    for vote in votes:
+        vote_counts[vote] = vote_counts.get(vote, 0) + 1
+
+    max_votes = max(vote_counts.values())
 
     winners = [
-        target
-        for target, count in votes.items()
+        name
+        for name, count in vote_counts.items()
         if count == max_votes
     ]
 
@@ -230,33 +314,52 @@ def get_vote_result():
     return winners[0]
 
 
+# =====================================
+# 生存中のインポスター取得
+# =====================================
+
 def get_alive_imposters():
-    """生存しているチンポスターを取得する。"""
-    players = get_alive_players()
-    result = []
+    response = (
+        supabase
+        .table("players")
+        .select("*")
+        .eq("alive", True)
+        .eq("role", "imposter")
+        .execute()
+    )
 
-    for player in players:
-        if str(player.get("role", "")).lower() == "imposter":
-            result.append(player)
+    return [
+        _convert_player(row)
+        for row in (response.data or [])
+    ]
 
-    return result
 
+# =====================================
+# 生存中のクルー取得
+# =====================================
 
 def get_alive_crews():
-    """生存しているアナルーを取得する。"""
-    players = get_alive_players()
-    result = []
+    response = (
+        supabase
+        .table("players")
+        .select("*")
+        .eq("alive", True)
+        .eq("role", "crew")
+        .execute()
+    )
 
-    for player in players:
-        if str(player.get("role", "")).lower() == "crew":
-            result.append(player)
+    return [
+        _convert_player(row)
+        for row in (response.data or [])
+    ]
 
-    return result
 
+# =====================================
+# 役職表示
+# =====================================
 
-def get_role_text(display_name):
-    """表示名から役職を取得する。"""
-    player = get_player_by_name(display_name)
+def get_role_text(user_id):
+    player = get_player_by_user_id(user_id)
 
     if not player:
         return None
@@ -264,21 +367,21 @@ def get_role_text(display_name):
     return player.get("role")
 
 
+# =====================================
+# 生存者一覧メッセージ
+# =====================================
+
 def build_alive_list():
-    """生存者一覧のメッセージを作成する。"""
     players = get_alive_players()
 
-    lines = [
-        "🟢生存者一覧",
-        "",
-    ]
+    if not players:
+        return "生存者はいません。"
 
-    for player in players:
+    lines = ["【生存者一覧】"]
+
+    for index, player in enumerate(players, start=1):
         lines.append(
-            str(player.get("displayName", ""))
+            f"{index}. {player['displayName']}"
         )
-
-    lines.append("")
-    lines.append(f"合計 {len(players)}人")
 
     return "\n".join(lines)
