@@ -1,3 +1,4 @@
+
 import asyncio
 import logging
 from urllib.parse import parse_qs
@@ -192,6 +193,79 @@ def send_private_message(user_id, message):
 
 def normalize_command_text(text):
     return " ".join(str(text).split()).strip()
+
+
+def get_message_text(event):
+    """
+    グループ・ルームではBOT自身へのメンションが
+    ある場合のみメッセージを取得する。
+
+    個人チャットでは従来どおり処理する。
+    """
+
+    raw_text = event.message.text
+
+    source_type = getattr(event.source, "type", None)
+
+    # 個人チャットは従来どおり
+    if source_type not in ("group", "room"):
+        return normalize_command_text(raw_text)
+
+    mention = getattr(event.message, "mention", None)
+
+    # メンション情報がない場合は無視
+    if not mention:
+        return None
+
+    mentionees = getattr(mention, "mentionees", []) or []
+
+    # BOT自身へのメンションだけ抽出
+    bot_mentions = [
+        mentionee
+        for mentionee in mentionees
+        if getattr(mentionee, "is_self", False)
+    ]
+
+    # BOTへのメンションがなければ無視
+    if not bot_mentions:
+        return None
+
+    # UTF-16のインデックスに対応して
+    # メンション部分を削除する
+    encoded = raw_text.encode("utf-16-le")
+
+    ranges = []
+
+    for mentionee in bot_mentions:
+        index = getattr(mentionee, "index", None)
+        length = getattr(mentionee, "length", None)
+
+        if index is None or length is None:
+            continue
+
+        if index < 0 or length <= 0:
+            continue
+
+        start = index * 2
+        end = (index + length) * 2
+
+        if end > len(encoded):
+            continue
+
+        ranges.append((start, end))
+
+    # 有効なメンション範囲が取得できなければ無視
+    if not ranges:
+        logger.warning("BOTメンションの範囲を取得できませんでした")
+        return None
+
+    # 後ろから削除してインデックスのずれを防ぐ
+    for start, end in sorted(ranges, reverse=True):
+        encoded = encoded[:start] + encoded[end:]
+
+    cleaned_text = encoded.decode("utf-16-le")
+
+    return normalize_command_text(cleaned_text)
 
 
 def get_player_name(user_id):
@@ -1168,7 +1242,13 @@ def handle_postback(event):
 def handle_message(event):
     user_id = event.source.user_id
     reply_token = event.reply_token
-    text = normalize_command_text(event.message.text)
+
+    # メンション判定
+    text = get_message_text(event)
+
+    # グループ・ルームでBOTへのメンションがなければ無視
+    if text is None:
+        return
 
     # サボタージュ入力待ちを優先
     if waiting_for_text(user_id):
@@ -1251,7 +1331,8 @@ def handle_message(event):
 
     reply_text(
         reply_token,
-        "コマンドが認識できません。\n「ヘルプ」と送信すると操作方法を確認できます。",
+        "コマンドが認識できません。\n"
+        "「ヘルプ」と送信すると操作方法を確認できます。",
     )
 
 
