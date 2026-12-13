@@ -1,92 +1,130 @@
-
 import random
 
 
-def assign_roles(participants, imposter_count):
+CREW_ROLE = "crew"
+IMPOSTER_ROLE = "imposter"
+
+
+def assign_roles(participants, imposter_count=1):
     """
     参加者に役職を割り当てる。
 
-    participants:
-        [{"userId": "...", "displayName": "..."}, ...]
-
-    imposter_count:
-        インポスター人数
+    戻り値:
+        [
+            {
+                "userId": "...",
+                "displayName": "...",
+                "role": "crew" または "imposter"
+            }
+        ]
     """
+
     if not participants:
         raise ValueError("参加者がいません。")
 
-    if not isinstance(imposter_count, int):
-        raise ValueError("インポスター人数は整数で指定してください。")
+    try:
+        imposter_count = int(imposter_count)
+    except (TypeError, ValueError):
+        raise ValueError("インポスター人数が不正です。")
 
     if imposter_count < 1:
-        raise ValueError("インポスターは1人以上必要です。")
+        raise ValueError(
+            "インポスターは1人以上必要です。"
+        )
 
     if imposter_count >= len(participants):
-        raise ValueError("インポスター人数が多すぎます。")
+        raise ValueError(
+            "インポスター人数は参加者数より少なくしてください。"
+        )
 
-    user_ids = [str(player["userId"]) for player in participants]
+    imposter_indexes = set(
+        random.sample(
+            range(len(participants)),
+            imposter_count
+        )
+    )
 
-    if len(user_ids) != len(set(user_ids)):
-        raise ValueError("同じユーザーが複数登録されています。")
+    assigned_players = []
 
-    imposters = random.sample(participants, imposter_count)
+    for index, participant in enumerate(participants):
+        role = (
+            IMPOSTER_ROLE
+            if index in imposter_indexes
+            else CREW_ROLE
+        )
 
-    imposter_ids = {
-        str(player["userId"])
-        for player in imposters
-    }
-
-    result = []
-
-    for player in participants:
-        user_id = str(player["userId"])
-
-        result.append({
-            "userId": user_id,
-            "displayName": player.get("displayName", "Unknown"),
-            "role": "imposter" if user_id in imposter_ids else "crew",
+        assigned_players.append({
+            "userId": str(participant["userId"]),
+            "displayName": participant.get(
+                "displayName",
+                "Unknown"
+            ),
+            "role": role,
         })
 
-    return result
+    return assigned_players
 
 
-def get_imposter_names(assigned_players):
+def get_imposter_names(players):
+    """
+    インポスターの名前一覧を取得する。
+    """
+
     return [
         player.get("displayName", "Unknown")
-        for player in assigned_players
-        if player.get("role") == "imposter"
+        for player in players
+        if player.get("role") == IMPOSTER_ROLE
     ]
 
 
-def get_imposter_ids(assigned_players):
+def get_imposter_ids(players):
+    """
+    インポスターのユーザーID一覧を取得する。
+    """
+
     return [
-        str(player["userId"])
-        for player in assigned_players
-        if player.get("role") == "imposter"
+        str(player.get("userId"))
+        for player in players
+        if player.get("role") == IMPOSTER_ROLE
     ]
 
 
 def build_role_message(player, assigned_players):
     """
-    指定プレイヤーに送る役職メッセージ。
-    引数順は (player, assigned_players)。
+    個人に送信する役職通知を作成する。
     """
-    if player.get("role") == "imposter":
-        friends = [
-            name
-            for name in get_imposter_names(assigned_players)
-            if name != player.get("displayName")
+
+    role = player.get("role")
+
+    if role == IMPOSTER_ROLE:
+        allies = [
+            member.get("displayName", "Unknown")
+            for member in assigned_players
+            if (
+                member.get("role") == IMPOSTER_ROLE
+                and str(member.get("userId"))
+                != str(player.get("userId"))
+            )
         ]
 
-        if friends:
-            friend_text = "\n".join(friends)
-        else:
-            friend_text = "あなた以外の仲間はいません。"
-
-        return (
-            "【あなたはチンポスターです】\n\n"
-            "味方のチンポスター：\n"
-            f"{friend_text}"
+        message = (
+            "あなたの役職は【チンポスター】です。\n\n"
+            "他のプレイヤーに正体を知られないように "
+            "ゲームを進めてください。"
         )
 
-    return "【あなたはアナルーです】"
+        if allies:
+            message += (
+                "\n\n仲間のインポスター：\n"
+                + "\n".join(allies)
+            )
+        else:
+            message += "\n\nあなたは単独のインポスターです。"
+
+        return message
+
+    return (
+        "あなたの役職は【アナルー】です。\n\n"
+        "タスクを進めながら、 "
+        "インポスターを見つけてください。"
+    )
