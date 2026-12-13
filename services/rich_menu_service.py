@@ -188,8 +188,8 @@ def build_common_menu():
             0,
             IMAGE_WIDTH - IMAGE_WIDTH * 2 // 3,
             IMAGE_HEIGHT // 2,
-            "meeting",
-            "会議"
+            "vote",
+            "投票"
         ),
         _area(
             0,
