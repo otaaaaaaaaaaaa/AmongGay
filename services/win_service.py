@@ -1,5 +1,6 @@
 
 from services.player_service import (
+    get_players,
     get_alive_imposters,
     get_alive_crews,
 )
@@ -11,74 +12,62 @@ from services.game_state_service import (
 
 
 # =====================================
-# アナルー側の勝利判定
+# 勝利条件
 # =====================================
 
 def crew_win_by_vote():
-    """全チンポスターが追放されたか確認する。"""
+    players = get_players()
 
-    imposters = get_alive_imposters()
+    if not players:
+        return False
 
-    return len(imposters) == 0
+    return len(get_alive_imposters()) == 0
 
 
 def crew_win_by_task():
-    """全タスクが完了したか確認する。"""
-
     total_tasks = get_total_tasks()
     completed_tasks = get_completed_tasks()
 
-    if total_tasks == 0:
+    if total_tasks <= 0:
         return False
 
     return completed_tasks >= total_tasks
 
 
-# =====================================
-# チンポスター側の勝利判定
-# =====================================
-
 def impostor_win_by_count():
-    """チンポスターがアナルー以上の人数になったか確認する。"""
-
     imposters = get_alive_imposters()
     crews = get_alive_crews()
+
+    if not imposters:
+        return False
 
     return len(imposters) >= len(crews)
 
 
 # =====================================
-# 総合勝利判定
+# 勝利判定
 # =====================================
 
 def check_win_condition():
-    """ゲームの勝利条件を確認する。"""
-
-    # アナルー側：全チンポスター追放
     if crew_win_by_vote():
         return (
             True,
             "🏆 CREWMATE WIN\n\n"
-            "全てのチンポスターが追放されました",
+            "全てのチンポスターが追放されました"
         )
 
-    # アナルー側：全タスク完了
     if crew_win_by_task():
         return (
             True,
             "🏆 CREWMATE WIN\n\n"
-            "全タスク完了",
+            "全タスク完了"
         )
 
-    # チンポスター側：人数が同数以上
     if impostor_win_by_count():
         return (
             True,
             "💀 IMPOSTOR WIN\n\n"
-            "チンポスターがアナルーと同数になりました",
+            "チンポスターがアナルーと同数になりました"
         )
 
-    return (
-        False,
-        None,
-    )
+    return False, None
