@@ -23,6 +23,10 @@ def user_exists(user_id):
 
 
 def save_user(user_id):
+    """
+    LINEユーザーをusersテーブルに登録する。
+    新規登録時は参加状態をFalseにする。
+    """
     if not user_id:
         return False
 
@@ -35,29 +39,44 @@ def save_user(user_id):
 
     display_name = (
         profile.display_name
-        if profile
+        if profile and getattr(profile, "display_name", None)
         else "Unknown"
     )
 
-    response = (
-        supabase.table("users")
-        .insert({
-            "user_id": user_id,
-            "display_name": display_name,
-            "is_joined": False,
-        })
-        .execute()
-    )
+    try:
+        response = (
+            supabase.table("users")
+            .insert({
+                "user_id": user_id,
+                "display_name": display_name,
+                "is_joined": False,
+            })
+            .execute()
+        )
 
-    if not response.data:
+        if not response.data:
+            return False
+
+        logger.info(
+            "ユーザー登録: %s (%s)",
+            display_name,
+            user_id,
+        )
+
+        return True
+
+    except Exception:
+        logger.exception(
+            "ユーザー登録に失敗しました: %s",
+            user_id,
+        )
         return False
-
-    logger.info("ユーザー登録: %s", user_id)
-
-    return True
 
 
 def join_user(user_id):
+    if not user_id:
+        return False
+
     user_id = str(user_id)
 
     if not user_exists(user_id):
@@ -66,40 +85,58 @@ def join_user(user_id):
     if not user_exists(user_id):
         return False
 
-    response = (
-        supabase.table("users")
-        .update({"is_joined": True})
-        .eq("user_id", user_id)
-        .execute()
-    )
+    try:
+        response = (
+            supabase.table("users")
+            .update({"is_joined": True})
+            .eq("user_id", user_id)
+            .execute()
+        )
 
-    if not response.data:
+        if not response.data:
+            return False
+
+        logger.info("参加登録: %s", user_id)
+        return True
+
+    except Exception:
+        logger.exception(
+            "参加登録に失敗しました: %s",
+            user_id,
+        )
         return False
-
-    logger.info("参加登録: %s", user_id)
-
-    return True
 
 
 def leave_user(user_id):
-    user_id = str(user_id)
-
-    response = (
-        supabase.table("users")
-        .update({"is_joined": False})
-        .eq("user_id", user_id)
-        .execute()
-    )
-
-    if not response.data:
+    if not user_id:
         return False
 
-    logger.info("参加解除: %s", user_id)
+    try:
+        response = (
+            supabase.table("users")
+            .update({"is_joined": False})
+            .eq("user_id", str(user_id))
+            .execute()
+        )
 
-    return True
+        if not response.data:
+            return False
+
+        logger.info("参加解除: %s", user_id)
+        return True
+
+    except Exception:
+        logger.exception(
+            "参加解除に失敗しました: %s",
+            user_id,
+        )
+        return False
 
 
 def is_joined(user_id):
+    if not user_id:
+        return False
+
     response = (
         supabase.table("users")
         .select("is_joined")
@@ -111,12 +148,14 @@ def is_joined(user_id):
     if not response.data:
         return False
 
-    return bool(
-        response.data[0].get("is_joined")
-    )
+    return bool(response.data[0].get("is_joined"))
 
 
 def get_all_users():
+    """
+    参加登録済みユーザーのみ取得する。
+    game start時の参加者一覧に使用。
+    """
     response = (
         supabase.table("users")
         .select("user_id, display_name")
@@ -127,8 +166,8 @@ def get_all_users():
 
     return [
         {
-            "userId": str(row["user_id"]),
-            "displayName": str(row["display_name"]),
+            "userId": str(row.get("user_id") or ""),
+            "displayName": str(row.get("display_name") or "Unknown"),
         }
         for row in (response.data or [])
     ]
