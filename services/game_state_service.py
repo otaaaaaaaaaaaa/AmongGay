@@ -264,16 +264,14 @@ def increment_completed_tasks():
 # =====================================
 
 def get_game_events(limit=None):
-    """
-    イベント履歴を新しい順に取得する。
-    """
+    value = get_value("gameEvents")
 
-    raw = get_value("gameEvents", "[]")
+    if not value:
+        return []
 
     try:
-        events = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        logger.warning("イベント履歴の読み込みに失敗しました")
+        events = json.loads(value)
+    except Exception:
         return []
 
     if not isinstance(events, list):
@@ -283,7 +281,6 @@ def get_game_events(limit=None):
         events = events[:max(0, int(limit))]
 
     return events
-
 
 def clear_game_events():
     """
