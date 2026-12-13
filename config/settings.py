@@ -59,7 +59,7 @@ try:
         int(_get_env("IMPOSTER_COUNT", default="1")),
     )
 except (TypeError, ValueError):
-    IMPOSTER_COUNT = 1
+    IMPOSTER_COUNT = 3
 
 
 # =====================================
