@@ -1,4 +1,3 @@
-
 import asyncio
 import logging
 from urllib.parse import parse_qs
@@ -208,28 +207,122 @@ def get_player_name(user_id):
 # メンション処理
 # =====================================
 
-def is_bot_mentioned(event):
+def get_mentionee_value(mentionee, snake_name, camel_name=None):
+    """
+    SDKのオブジェクト形式・辞書形式の両方に対応する。
+    """
+
+    if isinstance(mentionee, dict):
+        if snake_name in mentionee:
+            return mentionee.get(snake_name)
+
+        if camel_name:
+            return mentionee.get(camel_name)
+
+        return None
+
+    value = getattr(mentionee, snake_name, None)
+
+    if value is not None:
+        return value
+
+    if camel_name:
+        value = getattr(mentionee, camel_name, None)
+
+        if value is not None:
+            return value
+
+    try:
+        raw = vars(mentionee)
+
+        if snake_name in raw:
+            return raw.get(snake_name)
+
+        if camel_name:
+            return raw.get(camel_name)
+
+    except TypeError:
+        pass
+
+    return None
+
+
+def is_bot_mentioned(event, destination=None):
     """
     グループ・ルームでBOT自身が
     メンションされているか確認する。
+
+    判定方法：
+    1. is_self が True
+    2. mentionee.user_id と destination が一致
+
+    個人チャットではメンション不要。
     """
 
     source_type = getattr(event.source, "type", "")
 
-    # 個人チャットではメンション不要
     if source_type not in ("group", "room"):
         return True
 
     mention = getattr(event.message, "mention", None)
 
     if not mention:
+        logger.info("メンション情報なし")
         return False
 
     mentionees = getattr(mention, "mentionees", [])
 
+    if isinstance(mention, dict):
+        mentionees = mention.get("mentionees", [])
+
+    if not mentionees:
+        logger.info("メンション対象なし")
+        return False
+
     for mentionee in mentionees:
-        if getattr(mentionee, "is_self", False):
+
+        # LINE公式のisSelf判定
+        is_self = get_mentionee_value(
+            mentionee,
+            "is_self",
+            "isSelf",
+        )
+
+        # BOT自身のユーザーIDとの照合
+        mention_user_id = get_mentionee_value(
+            mentionee,
+            "user_id",
+            "userId",
+        )
+
+        mention_type = get_mentionee_value(
+            mentionee,
+            "type",
+        )
+
+        logger.info(
+            "メンション対象確認: is_self=%s type=%s user_id=%s destination=%s",
+            is_self,
+            mention_type,
+            mention_user_id,
+            destination,
+        )
+
+        # 方法1：isSelfがTrue
+        if is_self is True:
+            logger.info("BOTへのメンションを確認しました（isSelf）")
             return True
+
+        # 方法2：BOTのユーザーIDと一致
+        if (
+            destination
+            and mention_user_id
+            and str(mention_user_id) == str(destination)
+        ):
+            logger.info("BOTへのメンションを確認しました（userId）")
+            return True
+
+    logger.info("BOTへのメンションではありません")
 
     return False
 
@@ -270,11 +363,22 @@ def remove_mentions_from_text(event):
 
     mentionees = getattr(mention, "mentionees", [])
 
+    if isinstance(mention, dict):
+        mentionees = mention.get("mentionees", [])
+
     ranges = []
 
     for mentionee in mentionees:
-        index = getattr(mentionee, "index", None)
-        length = getattr(mentionee, "length", None)
+
+        index = get_mentionee_value(
+            mentionee,
+            "index",
+        )
+
+        length = get_mentionee_value(
+            mentionee,
+            "length",
+        )
 
         if index is None or length is None:
             continue
@@ -299,7 +403,6 @@ def remove_mentions_from_text(event):
         except (TypeError, ValueError):
             logger.exception("メンション位置の変換エラー")
 
-    # 後ろから削除してインデックスのずれを防ぐ
     for start, end in sorted(ranges, reverse=True):
         text = text[:start] + " " + text[end:]
 
@@ -377,7 +480,6 @@ def start_game():
 
         total_tasks = 0
 
-        # プレイヤー登録
         for player in assigned_players:
             user_id = player["userId"]
             display_name = player["displayName"]
@@ -401,7 +503,6 @@ def start_game():
 
         set_value("status", "running")
 
-        # 各プレイヤーへ役職通知
         for player in assigned_players:
             user_id = player["userId"]
             role = player["role"]
@@ -416,7 +517,6 @@ def start_game():
                 role_message,
             )
 
-            # 役職別リッチメニュー
             try:
                 switch_to_role(user_id, role)
             except Exception:
@@ -425,7 +525,6 @@ def start_game():
                     user_id,
                 )
 
-            # クルーにはタスクを通知
             if role == "crew":
                 tasks = get_player_tasks(user_id)
 
@@ -996,17 +1095,14 @@ def handle_postback(event):
     target_id = params.get("target_id", [""])[0]
     task_number = params.get("task_number", [""])[0]
 
-    # 状況
     if action == "status":
         show_status(reply_token, user_id)
         return
 
-    # 会議
     if action == "meeting":
         start_meeting_process(reply_token, user_id)
         return
 
-    # 投票
     if action == "vote":
         show_vote_selection(reply_token, user_id)
         return
@@ -1040,7 +1136,6 @@ def handle_postback(event):
         )
         return
 
-    # タスク
     if action == "task_list":
         show_tasks(reply_token, user_id)
         return
@@ -1073,7 +1168,6 @@ def handle_postback(event):
         )
         return
 
-    # 殺害
     if action == "kill":
         show_kill_selection(reply_token, user_id)
         return
@@ -1107,7 +1201,6 @@ def handle_postback(event):
         )
         return
 
-    # サボタージュ
     if action == "sabotage":
         begin_sabotage(
             reply_token,
@@ -1122,7 +1215,6 @@ def handle_postback(event):
         )
         return
 
-    # 設定
     if action == "settings":
         show_settings(reply_token)
         return
@@ -1139,7 +1231,6 @@ def handle_postback(event):
         show_rules(reply_token)
         return
 
-    # 参加・離脱
     if action == "join":
         if game_is_running():
             reply_text(reply_token, "ゲーム中は参加できません。")
@@ -1168,7 +1259,6 @@ def handle_postback(event):
 
         return
 
-    # ゲーム開始・終了
     if action == "start":
         if not is_admin(user_id):
             reply_text(reply_token, "管理者のみ実行できます。")
@@ -1192,7 +1282,6 @@ def handle_postback(event):
         reply_text(reply_token, "ゲームを終了しました。")
         return
 
-    # リッチメニュー切り替え
     if action == "common_menu":
         try:
             switch_to_common(user_id)
@@ -1234,17 +1323,20 @@ def handle_postback(event):
 # テキストメッセージ処理
 # =====================================
 
-def handle_message(event):
+def handle_message(event, destination=None):
     user_id = event.source.user_id
     reply_token = event.reply_token
 
-    # BOTへのメンション確認
-    mentioned = is_bot_mentioned(event)
+    mentioned = is_bot_mentioned(
+        event,
+        destination,
+    )
 
     logger.info(
-        "メッセージ受信: source=%s user=%s mentioned=%s",
+        "メッセージ受信: source=%s user=%s destination=%s mentioned=%s",
         getattr(event.source, "type", "unknown"),
         user_id,
+        destination,
         mentioned,
     )
 
@@ -1267,7 +1359,6 @@ def handle_message(event):
         text,
     )
 
-    # 空文字の場合
     if not text:
         reply_text(
             reply_token,
@@ -1374,9 +1465,12 @@ def handle_message(event):
 # =====================================
 
 @handler.add(MessageEvent, message=TextMessage)
-def on_message(event):
+def on_message(event, destination=None):
     try:
-        handle_message(event)
+        handle_message(
+            event,
+            destination,
+        )
 
     except Exception:
         logger.exception("メッセージ処理エラー")
