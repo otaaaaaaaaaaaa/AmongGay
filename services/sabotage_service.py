@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 
 from services.game_state_service import (
@@ -10,18 +11,19 @@ from services.game_state_service import (
     add_game_event,
 )
 
+logger = logging.getLogger(__name__)
 
-# サボタージュ入力待ちのユーザー
+
+# =====================================
+# 入力待ち管理
+# =====================================
+
 waiting_users = set()
-
-
-# サボタージュの制限時間
-SABOTAGE_DURATION_HOURS = 2
 
 
 def begin_sabotage_input(user_id):
     """
-    サボタージュの文章入力を開始する。
+    サボタージュ内容の入力待ちにする。
     """
 
     waiting_users.add(str(user_id))
@@ -29,7 +31,7 @@ def begin_sabotage_input(user_id):
 
 def waiting_for_text(user_id):
     """
-    ユーザーがサボタージュ入力待ちか確認する。
+    入力待ちかどうかを確認する。
     """
 
     return str(user_id) in waiting_users
@@ -40,53 +42,83 @@ def finish_input(user_id):
     入力待ち状態を解除する。
     """
 
-    user_id = str(user_id)
-
-    if user_id in waiting_users:
-        waiting_users.remove(user_id)
+    waiting_users.discard(str(user_id))
 
 
 def clear_waiting_users():
     """
-    すべての入力待ち状態を解除する。
+    全員の入力待ち状態を解除する。
     """
 
     waiting_users.clear()
 
 
-def activate_sabotage(sabotage_text):
+# =====================================
+# サボタージュ開始
+# =====================================
+
+SABOTAGE_DURATION_HOURS = 2
+
+
+def activate_sabotage(text):
     """
-    サボタージュを発動する。
+    サボタージュを開始する。
     """
+
+    text = str(text).strip()
+
+    if not text:
+        return {
+            "success": False,
+            "message": "サボタージュ内容が入力されていません。",
+        }
 
     if is_sabotage_active():
-        return None
+        return {
+            "success": False,
+            "message": "すでにサボタージュが発生しています。",
+        }
 
-    sabotage_text = str(
-        sabotage_text or ""
-    ).strip()
+    now = now_jst()
 
-    if not sabotage_text:
-        return None
+    end_time = now + timedelta(
+        hours=SABOTAGE_DURATION_HOURS
+    )
 
-    end_time = (
-        now_jst()
-        + timedelta(
-            hours=SABOTAGE_DURATION_HOURS
+    try:
+        start_sabotage(
+            text,
+            end_time
         )
-    )
 
-    start_sabotage(
-        sabotage_text,
-        end_time
-    )
+        add_game_event(
+            f"サボタージュ発生：{text}"
+        )
 
-    add_game_event(
-        f"サボタージュ発生：{sabotage_text}"
-    )
+        logger.info(
+            "サボタージュ開始: %s",
+            text
+        )
 
-    return end_time
+        return {
+            "success": True,
+            "message": "サボタージュを開始しました。",
+            "text": text,
+            "end_time": end_time,
+        }
 
+    except Exception:
+        logger.exception("サボタージュ開始に失敗しました")
+
+        return {
+            "success": False,
+            "message": "サボタージュの開始に失敗しました。",
+        }
+
+
+# =====================================
+# サボタージュ解除
+# =====================================
 
 def resolve_sabotage():
     """
@@ -94,41 +126,61 @@ def resolve_sabotage():
     """
 
     if not is_sabotage_active():
-        return False
+        return {
+            "success": False,
+            "message": "現在サボタージュは発生していません。",
+        }
 
-    sabotage_text = get_value(
-        "sabotageText"
-    )
+    try:
+        stop_sabotage()
 
-    stop_sabotage()
+        add_game_event(
+            "サボタージュが解除されました。"
+        )
 
-    add_game_event(
-        f"サボタージュが解除されました：{sabotage_text or '内容不明'}"
-    )
+        logger.info("サボタージュ解除")
 
-    return True
+        return {
+            "success": True,
+            "message": "サボタージュを解除しました。",
+        }
 
+    except Exception:
+        logger.exception("サボタージュ解除に失敗しました")
+
+        return {
+            "success": False,
+            "message": "サボタージュの解除に失敗しました。",
+        }
+
+
+# =====================================
+# 時間切れ判定
+# =====================================
 
 def sabotage_failed():
     """
-    サボタージュの制限時間が切れたか確認する。
+    サボタージュの制限時間が過ぎたか判定する。
     """
 
     if not is_sabotage_active():
         return False
 
-    end_time_value = get_value(
-        "sabotageEndTime"
-    )
+    end_time_value = get_value("sabotageEndAt")
 
     if not end_time_value:
         return False
 
-    end_time = parse_jst(
-        end_time_value
-    )
+    try:
+        end_time = parse_jst(end_time_value)
 
-    if not end_time:
-        return False
+        if end_time is None:
+            return False
 
-    return now_jst() >= end_time
+        if now_jst() >= end_time:
+            return True
+
+    except Exception:
+        logger.exception("サボタージュ時間切れ判定に失敗しました")
+
+    return False
