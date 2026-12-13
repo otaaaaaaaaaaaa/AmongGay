@@ -24,7 +24,9 @@ logger = logging.getLogger(__name__)
 # =====================================
 
 def get_enabled_tasks():
-    """有効なタスク一覧を取得する。"""
+    """
+    有効なタスク一覧を取得する。
+    """
 
     try:
         result = (
@@ -43,17 +45,17 @@ def get_enabled_tasks():
 
 
 def assign_tasks(count=3):
-    """指定数のタスクをランダムに割り当てる。"""
+    """
+    プレイヤーに割り当てるタスク名をランダムに取得する。
+    """
 
     tasks = get_enabled_tasks()
 
-    try:
-        count = max(0, int(count))
-    except (TypeError, ValueError):
+    if not tasks:
         return []
 
-    if len(tasks) < count:
-        return []
+    count = max(0, int(count))
+    count = min(count, len(tasks))
 
     selected = random.sample(tasks, count)
 
@@ -68,7 +70,9 @@ def assign_tasks(count=3):
 # =====================================
 
 def _decode_task_records(tasks):
-    """保存形式の違いを吸収してタスク一覧に変換する。"""
+    """
+    保存形式の違いを吸収してタスク一覧に変換する。
+    """
 
     if tasks is None:
         return []
@@ -117,7 +121,9 @@ def _decode_task_records(tasks):
 
 
 def encode_tasks(tasks):
-    """Supabase保存用のJSON形式に変換する。"""
+    """
+    Supabase保存用のJSON形式に変換する。
+    """
 
     return {
         "items": _decode_task_records(tasks)
@@ -129,7 +135,9 @@ def encode_tasks(tasks):
 # =====================================
 
 def get_player_tasks(user_id):
-    """指定プレイヤーのタスク一覧を取得する。"""
+    """
+    指定プレイヤーのタスク一覧を取得する。
+    """
 
     player = get_player_by_user_id(user_id)
 
@@ -142,7 +150,9 @@ def get_player_tasks(user_id):
 
 
 def get_task_progress(user_id):
-    """個人のタスク進捗を取得する。"""
+    """
+    個人のタスク進捗を取得する。
+    """
 
     tasks = get_player_tasks(user_id)
 
@@ -161,7 +171,9 @@ def get_task_progress(user_id):
 
 
 def get_completed_task_numbers(user_id):
-    """完了済みタスク番号を取得する。"""
+    """
+    完了済みタスク番号を取得する。
+    """
 
     tasks = get_player_tasks(user_id)
 
@@ -173,7 +185,9 @@ def get_completed_task_numbers(user_id):
 
 
 def get_completed_count(user_id):
-    """個人の完了済みタスク数を取得する。"""
+    """
+    個人の完了済みタスク数を取得する。
+    """
 
     return get_task_progress(user_id)["completed"]
 
@@ -186,11 +200,9 @@ def complete_task(user_id, task_number):
     """
     タスクを完了する。
 
-    アナルー：
-        個人進捗と全体進捗を更新する。
-
-    チンポスター：
-        個人進捗のみ更新する。
+    ・クルーは個人進捗と全体進捗を更新
+    ・チンポスターは個人進捗のみ更新
+    ・二重完了や不正な番号を防止する
     """
 
     user_id = str(user_id)
@@ -282,7 +294,7 @@ def complete_task(user_id, task_number):
             "message": "タスクの更新中にエラーが発生しました。",
         }
 
-    # アナルーのタスクだけ全体進捗に加算
+    # 全体進捗を増やすのはクルーだけ
     if role == "crew":
         increment_completed_tasks()
 
@@ -309,7 +321,9 @@ def complete_task(user_id, task_number):
 # =====================================
 
 def build_task_message(tasks):
-    """タスク一覧と進捗を表示する文章を作成する。"""
+    """
+    タスク一覧と進捗を表示する文章を作成する。
+    """
 
     tasks = _decode_task_records(tasks)
 
