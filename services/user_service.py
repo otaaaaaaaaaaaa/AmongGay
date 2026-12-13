@@ -1,58 +1,32 @@
 import logging
 
 from config.supabase_client import supabase
-from config.line_client import get_profile
-
 
 logger = logging.getLogger(__name__)
 
-TABLE_NAME = "users"
 
+# =====================================
+# ユーザー登録・更新
+# =====================================
 
-def user_exists(user_id):
+def save_user(user_id, display_name="Unknown"):
     """
-    ユーザーがusersテーブルに存在するか確認する。
-    """
+    LINEユーザーを登録・更新する。
 
-    try:
-        result = (
-            supabase.table(TABLE_NAME)
-            .select("user_id")
-            .eq("user_id", str(user_id))
-            .limit(1)
-            .execute()
-        )
-
-        return bool(result.data)
-
-    except Exception:
-        logger.exception("ユーザー存在確認に失敗しました")
-        return False
-
-
-def save_user(user_id):
-    """
-    LINEプロフィールを取得してユーザーを登録する。
-    既存ユーザーの場合は表示名を更新する。
+    既存ユーザーの参加状態は変更しない。
     """
 
     user_id = str(user_id)
+    display_name = str(display_name or "Unknown")
 
     try:
-        profile = get_profile(user_id)
-        display_name = profile.display_name or "Unknown"
-
-        data = {
-            "user_id": user_id,
-            "display_name": display_name,
-        }
-
         result = (
-            supabase.table(TABLE_NAME)
-            .upsert(
-                data,
-                on_conflict="user_id"
-            )
+            supabase
+            .table("users")
+            .upsert({
+                "user_id": user_id,
+                "display_name": display_name,
+            })
             .execute()
         )
 
@@ -63,119 +37,50 @@ def save_user(user_id):
         return False
 
 
-def join_user(user_id):
+def get_user(user_id):
     """
-    ロビーに参加する。
+    ユーザー情報を取得する。
     """
-
-    user_id = str(user_id)
-
-    try:
-        if not user_exists(user_id):
-            if not save_user(user_id):
-                return False
-
-        result = (
-            supabase.table(TABLE_NAME)
-            .update({"is_joined": True})
-            .eq("user_id", user_id)
-            .execute()
-        )
-
-        return bool(result.data)
-
-    except Exception:
-        logger.exception("ロビー参加に失敗しました")
-        return False
-
-
-def leave_user(user_id):
-    """
-    ロビーから離脱する。
-    """
-
-    user_id = str(user_id)
 
     try:
         result = (
-            supabase.table(TABLE_NAME)
-            .update({"is_joined": False})
-            .eq("user_id", user_id)
-            .execute()
-        )
-
-        return bool(result.data)
-
-    except Exception:
-        logger.exception("ロビー離脱に失敗しました")
-        return False
-
-
-def is_joined(user_id):
-    """
-    ユーザーがロビーに参加しているか確認する。
-    """
-
-    user_id = str(user_id)
-
-    try:
-        result = (
-            supabase.table(TABLE_NAME)
-            .select("is_joined")
-            .eq("user_id", user_id)
+            supabase
+            .table("users")
+            .select("*")
+            .eq("user_id", str(user_id))
             .limit(1)
             .execute()
         )
 
         if not result.data:
-            return False
+            return None
 
-        return bool(
-            result.data[0].get("is_joined", False)
-        )
+        return result.data[0]
 
     except Exception:
-        logger.exception("参加状態の取得に失敗しました")
-        return False
+        logger.exception("ユーザー情報の取得に失敗しました")
+        return None
 
 
 def get_all_users():
     """
-    ロビー参加中のユーザー一覧を取得する。
+    登録済みユーザーをすべて取得する。
     """
 
     try:
         result = (
-            supabase.table(TABLE_NAME)
-            .select("user_id, display_name")
-            .eq("is_joined", True)
+            supabase
+            .table("users")
+            .select("user_id, display_name, is_joined")
             .order("created_at")
             .execute()
         )
 
-        return [
-            {
-                "userId": str(row["user_id"]),
-                "displayName": row.get(
-                    "display_name",
-                    "Unknown"
-                ),
-            }
-            for row in (result.data or [])
-        ]
+        return result.data or []
 
     except Exception:
-        logger.exception("参加者一覧の取得に失敗しました")
+        logger.exception("ユーザー一覧の取得に失敗しました")
         return []
-
-
-def get_lobby_users():
-    """
-    ロビー参加者一覧を取得する。
-    get_all_usersとの互換用。
-    """
-
-    return get_all_users()
 
 
 def get_display_name(user_id):
@@ -183,25 +88,123 @@ def get_display_name(user_id):
     ユーザーの表示名を取得する。
     """
 
+    user = get_user(user_id)
+
+    if not user:
+        return "Unknown"
+
+    return user.get("display_name") or "Unknown"
+
+
+# =====================================
+# ロビー参加状態
+# =====================================
+
+def join_user(user_id, display_name=None):
+    """
+    ユーザーをロビー参加状態にする。
+    """
+
     user_id = str(user_id)
+
+    if display_name is not None:
+        if not save_user(user_id, display_name):
+            return False
 
     try:
         result = (
-            supabase.table(TABLE_NAME)
-            .select("display_name")
+            supabase
+            .table("users")
+            .update({
+                "is_joined": True,
+            })
             .eq("user_id", user_id)
-            .limit(1)
             .execute()
         )
 
-        if not result.data:
-            return "Unknown"
-
-        return result.data[0].get(
-            "display_name",
-            "Unknown"
-        )
+        return bool(result.data)
 
     except Exception:
-        logger.exception("表示名の取得に失敗しました")
-        return "Unknown"
+        logger.exception("ロビー参加処理に失敗しました")
+        return False
+
+
+def leave_user(user_id):
+    """
+    ユーザーをロビーから離脱させる。
+    """
+
+    try:
+        result = (
+            supabase
+            .table("users")
+            .update({
+                "is_joined": False,
+            })
+            .eq("user_id", str(user_id))
+            .execute()
+        )
+
+        return bool(result.data)
+
+    except Exception:
+        logger.exception("ロビー離脱処理に失敗しました")
+        return False
+
+
+def is_user_joined(user_id):
+    """
+    ユーザーがロビーに参加しているか確認する。
+    """
+
+    user = get_user(user_id)
+
+    if not user:
+        return False
+
+    return user.get("is_joined") is True
+
+
+def get_lobby_users():
+    """
+    ロビー参加中のユーザー一覧を取得する。
+    """
+
+    try:
+        result = (
+            supabase
+            .table("users")
+            .select("user_id, display_name")
+            .eq("is_joined", True)
+            .order("created_at")
+            .execute()
+        )
+
+        return result.data or []
+
+    except Exception:
+        logger.exception("ロビー参加者一覧の取得に失敗しました")
+        return []
+
+
+def clear_lobby():
+    """
+    全ユーザーのロビー参加状態を解除する。
+    """
+
+    try:
+        result = (
+            supabase
+            .table("users")
+            .update({
+                "is_joined": False,
+            })
+            .neq("user_id", "")
+            .execute()
+        )
+
+        return result.data is not None
+
+    except Exception:
+        logger.exception("ロビー初期化に失敗しました")
+        return False
