@@ -1,16 +1,15 @@
 
 import asyncio
-import json
 import logging
-from datetime import timedelta
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request, HTTPException
-from linebot.exceptions import InvalidSignatureError
 from linebot.models import (
     MessageEvent,
-    PostbackEvent,
     TextMessage,
+    PostbackEvent,
+    FollowEvent,
+    JoinEvent,
 )
 
 from config.line_client import (
@@ -19,17 +18,18 @@ from config.line_client import (
     push_text,
     reply_flex,
     push_flex,
-    line_bot_api,
 )
+
 from config.settings import ADMIN_ID
 
 from services.user_service import (
     save_user,
-    get_all_users,
-    get_display_name,
     join_user,
     leave_user,
     is_joined,
+    get_all_users,
+    get_lobby_users,
+    get_display_name,
 )
 
 from services.game_service import (
@@ -46,14 +46,12 @@ from services.game_state_service import (
     get_completed_tasks,
     now_jst,
     parse_jst,
-    add_game_event,
-    get_game_events,
     schedule_kill_notification,
     get_pending_kill_notification,
     clear_pending_kill_notification,
-    is_meeting_active,
+    get_game_events,
+    add_game_event,
     stop_meeting,
-    is_sabotage_active,
     stop_sabotage,
 )
 
@@ -64,18 +62,15 @@ from services.player_service import (
     get_alive_players,
     get_player_by_user_id,
     kill_player_by_user_id,
-    set_vote,
-    clear_votes,
     get_voted_players,
-    get_role_text,
+    build_alive_list,
 )
 
 from services.task_service import (
     assign_tasks,
     encode_tasks,
     get_player_tasks,
-    get_completed_count,
-    get_completed_task_numbers,
+    get_task_progress,
     complete_task,
 )
 
@@ -93,12 +88,9 @@ from services.sabotage_service import (
     activate_sabotage,
     resolve_sabotage,
     sabotage_failed,
-    clear_waiting_users,
 )
 
-from services.win_service import (
-    check_win_condition,
-)
+from services.win_service import check_win_condition
 
 from services.flex_message_service import (
     build_status,
@@ -114,28 +106,25 @@ from services.flex_message_service import (
 )
 
 from services.rich_menu_service import (
+    create_all_rich_menus,
     switch_to_common,
     switch_to_role,
 )
 
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
-# --------------------------------------------------
-# メモリ上の一時状態
-# --------------------------------------------------
-
-waiting_task_users = set()
-waiting_sabotage_users = set()
+game_finishing = False
 
 
-# --------------------------------------------------
+# =========================================================
 # 共通処理
-# --------------------------------------------------
+# =========================================================
 
 def game_is_running():
-    return str(get_value("gameRunning")).upper() == "TRUE"
+    return str(get_value("status") or "").lower() == "running"
 
 
 def get_group_id():
@@ -146,1131 +135,1360 @@ def send_group_message(message):
     group_id = get_group_id()
 
     if not group_id:
-        logger.warning("通知先グループが設定されていません。")
+        logger.warning("グループIDが保存されていません。")
         return False
 
     try:
-        push_text(group_id, message)
+        push_text(group_id, str(message))
         return True
     except Exception:
-        logger.exception("グループへの通知に失敗しました。")
+        logger.exception("グループへの送信に失敗しました。")
         return False
 
 
-def reply_message(event, message):
-    reply_text(event.reply_token, message)
+def send_group_flex(contents):
+    group_id = get_group_id()
+
+    if not group_id:
+        logger.warning("グループIDが保存されていません。")
+        return False
+
+    try:
+        push_flex(group_id, contents)
+        return True
+    except Exception:
+        logger.exception("グループへのFlex送信に失敗しました。")
+        return False
 
 
-def reply_flex_message(event, message):
-    reply_flex(event.reply_token, message)
+def reply_flex_safe(reply_token, contents):
+    try:
+        reply_flex(reply_token, contents)
+        return True
+    except Exception:
+        logger.exception("Flex Messageの返信に失敗しました。")
+        return False
 
 
-def push_flex_message(user_id, message):
-    push_flex(user_id, message)
+def reply_text_safe(reply_token, message):
+    try:
+        reply_text(reply_token, str(message))
+        return True
+    except Exception:
+        logger.exception("テキスト返信に失敗しました。")
+        return False
 
 
-def is_alive(player):
-    return (
-        player is not None
-        and str(player.get("alive", "FALSE")).upper() == "TRUE"
+def is_alive(user_id):
+    player = get_player_by_user_id(user_id)
+
+    return bool(
+        player
+        and str(player.get("alive", "")).upper() == "TRUE"
     )
 
 
-def is_imposter(player):
-    return player is not None and player.get("role") == "imposter"
+def get_player_role(user_id):
+    player = get_player_by_user_id(user_id)
+
+    if not player:
+        return None
+
+    return player.get("role")
 
 
-def is_crew(player):
-    return player is not None and player.get("role") == "crew"
+def is_alive_imposter(user_id):
+    return (
+        is_alive(user_id)
+        and get_player_role(user_id) == "imposter"
+    )
+
+
+def is_alive_crew(user_id):
+    return (
+        is_alive(user_id)
+        and get_player_role(user_id) == "crew"
+    )
 
 
 def get_player_name(user_id):
     player = get_player_by_user_id(user_id)
 
     if player:
-        return player.get("displayName", "Unknown")
+        return player.get("displayName", "プレイヤー")
 
-    return get_display_name(user_id) or "Unknown"
-
-
-def notify_win_if_needed():
-    if not game_is_running():
-        return False
-
-    players = get_players()
-
-    if not players:
-        return False
-
-    won, message = check_win_condition()
-
-    if won:
-        end_game(message)
-        return True
-
-    return False
+    return get_display_name(user_id) or "プレイヤー"
 
 
-def get_task_records(user_id):
-    """
-    task_serviceの返却形式に依存しすぎないよう、
-    dict形式・文字列形式の両方を扱う。
-    """
-    tasks = get_player_tasks(user_id)
-    completed = get_completed_task_numbers(user_id)
-
-    result = []
-
-    for index, task in enumerate(tasks, start=1):
-        if isinstance(task, dict):
-            number = int(task.get("number", index))
-            name = str(task.get("name", task.get("task", "タスク")))
-            is_done = bool(task.get("completed", False))
-        else:
-            number = index
-            name = str(task)
-            is_done = False
-
-        if number in completed:
-            is_done = True
-
-        result.append({
-            "number": number,
-            "name": name,
-            "completed": is_done,
-        })
-
-    return result
-
-
-def get_task_progress_text(user_id):
-    tasks = get_task_records(user_id)
-
-    total = len(tasks)
-    completed = sum(1 for task in tasks if task["completed"])
-
-    global_total = get_total_tasks()
-    global_completed = get_completed_tasks()
-
-    return (
-        f"個人：{completed}/{total} 件完了\n"
-        f"全体：{global_completed}/{global_total} 件完了"
-    )
-
-
-def record_event(message):
+def add_event(message):
     try:
         add_game_event(message)
     except Exception:
         logger.exception("イベント履歴の保存に失敗しました。")
 
 
-# --------------------------------------------------
-# ゲーム開始・終了
-# --------------------------------------------------
+def check_and_announce_win():
+    if not game_is_running():
+        return
 
-def start_game():
+    won, message = check_win_condition()
+
+    if won and message:
+        end_game(message)
+
+
+def end_game(message):
+    global game_finishing
+
+    if not game_is_running() or game_finishing:
+        return
+
+    game_finishing = True
+
+    try:
+        set_value("status", "finished")
+        stop_meeting()
+        stop_sabotage()
+
+        clear_pending_kill_notification()
+
+        for player in get_players():
+            try:
+                switch_to_common(player["userId"])
+            except Exception:
+                logger.exception(
+                    "リッチメニュー切り替え失敗: %s",
+                    player.get("userId"),
+                )
+
+        add_event("ゲーム終了")
+        send_group_message(message)
+
+    finally:
+        game_finishing = False
+
+
+def parse_postback(data):
+    parsed = parse_qs(data or "")
+    return {
+        key: values[0]
+        for key, values in parsed.items()
+        if values
+    }
+
+
+def require_game(reply_token):
     if game_is_running():
-        return False, "すでにゲームが進行中です。"
+        return True
+
+    reply_text_safe(
+        reply_token,
+        "現在ゲームは進行していません。",
+    )
+    return False
+
+
+def require_alive_player(user_id, reply_token):
+    if is_alive(user_id):
+        return True
+
+    reply_text_safe(
+        reply_token,
+        "この操作は生存しているプレイヤーのみ利用できます。",
+    )
+    return False
+
+
+def require_imposter(user_id, reply_token):
+    if is_alive_imposter(user_id):
+        return True
+
+    reply_text_safe(
+        reply_token,
+        "この操作は生存しているインポスターのみ利用できます。",
+    )
+    return False
+
+
+def get_task_records(user_id):
+    tasks = get_player_tasks(user_id)
+
+    if not tasks:
+        return []
+
+    if isinstance(tasks, dict):
+        tasks = tasks.get("items", [])
+
+    if isinstance(tasks, str):
+        import json
+        try:
+            tasks = json.loads(tasks)
+        except Exception:
+            return []
+
+        if isinstance(tasks, dict):
+            tasks = tasks.get("items", [])
+
+    return tasks if isinstance(tasks, list) else []
+
+
+# =========================================================
+# ゲーム開始・終了
+# =========================================================
+
+def start_game(reply_token):
+    if not ADMIN_ID:
+        reply_text_safe(
+            reply_token,
+            "ADMIN_IDが設定されていません。",
+        )
+        return
+
+    if game_is_running():
+        reply_text_safe(
+            reply_token,
+            "すでにゲームが進行中です。",
+        )
+        return
 
     users = get_all_users()
 
-    participants = []
+    if len(users) < 3:
+        reply_text_safe(
+            reply_token,
+            "ゲーム開始には最低3人の参加が必要です。",
+        )
+        return
 
-    for user in users:
-        user_id = user.get("user_id") or user.get("userId")
-        display_name = user.get("display_name") or user.get("displayName")
+    try:
+        imposter_count = int(
+            __import__("os").getenv("IMPOSTER_COUNT", "1")
+        )
+    except ValueError:
+        imposter_count = 1
 
-        if user_id and display_name:
-            participants.append({
-                "userId": str(user_id),
-                "displayName": str(display_name),
-            })
+    if imposter_count < 1 or imposter_count >= len(users):
+        reply_text_safe(
+            reply_token,
+            "インポスター人数の設定が不正です。",
+        )
+        return
 
-    if len(participants) < 3:
-        return False, "ゲーム開始には3人以上の参加者が必要です。"
+    # タスクが登録されていることを先に確認する。
+    task_check = assign_tasks()
 
-    # 役職を割り当てる
-    roles = assign_roles(participants)
+    if not task_check:
+        reply_text_safe(
+            reply_token,
+            "有効なタスクがありません。Supabaseのtasksテーブルを確認してください。",
+        )
+        return
 
-    if not roles:
-        return False, "役職の割り当てに失敗しました。"
+    try:
+        roles = assign_roles(users, imposter_count)
+    except Exception as exc:
+        logger.exception("役職の割り当てに失敗しました。")
+        reply_text_safe(reply_token, f"ゲームを開始できませんでした: {exc}")
+        return
 
     clear_players()
 
-    total_task_count = 0
+    total_tasks = 0
 
-    for player in roles:
-        user_id = str(player["userId"])
-        display_name = player["displayName"]
-        role = player["role"]
+    try:
+        for player in roles:
+            player_tasks = assign_tasks()
 
-        tasks = assign_tasks()
+            if not player_tasks:
+                raise RuntimeError("タスクを割り当てられませんでした。")
 
-        # チンポスターのタスクは個人用の偽タスク
-        task_data = [
-            {
-                "number": index,
-                "name": task,
-                "completed": False,
-            }
-            for index, task in enumerate(tasks, start=1)
-        ]
+            encoded_tasks = encode_tasks(player_tasks)
 
-        if role == "crew":
-            total_task_count += len(task_data)
+            add_player(
+                player["userId"],
+                player["displayName"],
+                player["role"],
+                encoded_tasks,
+            )
 
-        add_player(
-            user_id,
-            display_name,
-            role,
-            encode_tasks(task_data),
+            if player["role"] == "crew":
+                total_tasks += len(player_tasks)
+
+    except Exception:
+        logger.exception("プレイヤー作成に失敗しました。")
+        clear_players()
+        reply_text_safe(
+            reply_token,
+            "プレイヤー情報の作成に失敗しました。ログを確認してください。",
         )
+        return
 
-    set_total_tasks(total_task_count)
+    set_value("status", "running")
+    set_value("imposterCount", imposter_count)
+    set_value("meetingActive", "FALSE")
+    set_value("meetingEndTime", "")
+    set_value("sabotageActive", "FALSE")
+    set_value("sabotageText", "")
+    set_value("sabotageEndTime", "")
+    set_value("pendingKillUserId", "")
+    set_value("pendingKillNotifyAt", "")
+
+    set_total_tasks(total_tasks)
     set_completed_tasks(0)
 
-    set_value("gameRunning", "TRUE")
-    set_value("meetingActive", "FALSE")
-    set_value("sabotageActive", "FALSE")
+    add_event("ゲーム開始")
 
-    clear_pending_kill_notification()
-    clear_votes()
-    clear_waiting_users()
+    saved_players = get_players()
 
-    waiting_task_users.clear()
-    waiting_sabotage_users.clear()
-
-    record_event("ゲームが開始されました。")
-
-    # 各プレイヤーに役職を個別通知
-    for player in roles:
-        user_id = str(player["userId"])
+    for player in saved_players:
+        user_id = player["userId"]
         role = player["role"]
 
-        role_message = build_role_message(
-            role,
-            roles,
-            user_id,
-        )
-
         try:
-            push_text(user_id, role_message)
-        except Exception:
-            logger.exception(
-                "役職通知に失敗しました: %s",
-                user_id,
+            role_message = build_role_message(
+                player,
+                saved_players,
             )
 
-        try:
+            player_tasks = get_player_tasks(user_id)
+
+            from services.task_service import build_task_message
+
+            task_message = build_task_message(player_tasks)
+
+            push_text(
+                user_id,
+                role_message + "\n\n" + task_message,
+            )
+
             switch_to_role(user_id, role)
+
         except Exception:
             logger.exception(
-                "リッチメニュー切り替えに失敗しました: %s",
+                "開始時の個人通知に失敗: %s",
                 user_id,
             )
-
-        # タスク一覧を個別送信
-        if role == "crew":
-            try:
-                push_flex_message(
-                    user_id,
-                    build_task_list(get_task_records(user_id)),
-                )
-            except Exception:
-                logger.exception("タスク通知に失敗しました。")
 
     send_group_message(
         "🎮 ゲーム開始！\n\n"
-        f"参加人数：{len(roles)}人\n"
-        "各自、LINEに届いた役職を確認してください。"
+        f"参加人数: {len(saved_players)}人\n"
+        f"インポスター: {imposter_count}人\n\n"
+        "役職とタスクを個人チャットへ送信しました。\n"
+        "操作はリッチメニューから行えます。"
     )
 
-    return True, "ゲームを開始しました。"
+    reply_text_safe(
+        reply_token,
+        "ゲームを開始しました。",
+    )
 
 
-def end_game(message="ゲームが終了しました。"):
-    if not game_is_running():
-        return False
+# =========================================================
+# Flex Message表示
+# =========================================================
 
-    set_value("gameRunning", "FALSE")
-
-    clear_pending_kill_notification()
-    stop_meeting()
-    stop_sabotage()
-    clear_votes()
-    clear_waiting_users()
-
-    waiting_task_users.clear()
-    waiting_sabotage_users.clear()
-
-    record_event("ゲームが終了しました。")
-
-    # 全員のメニューを共通メニューに戻す
-    for player in get_players():
-        user_id = player.get("userId")
-
-        if not user_id:
-            continue
-
-        try:
-            switch_to_common(user_id)
-        except Exception:
-            logger.exception("共通メニューへの切り替えに失敗しました。")
-
-    send_group_message(message)
-
-    return True
-
-
-# --------------------------------------------------
-# 状況表示
-# --------------------------------------------------
-
-def show_status(event, user_id):
-    if not game_is_running():
-        reply_message(event, "現在ゲームは進行していません。")
-        return
-
+def show_status(user_id, reply_token):
     players = get_players()
     events = get_game_events(3)
     voted_players = get_voted_players()
 
-    progress = get_task_progress_text(user_id)
+    progress = None
 
-    message = build_status(
+    if get_player_by_user_id(user_id):
+        progress = get_task_progress(user_id)
+
+    contents = build_status(
         players,
         events,
         voted_players,
         progress,
     )
 
-    reply_flex_message(event, message)
+    reply_flex_safe(reply_token, contents)
 
 
-# --------------------------------------------------
-# タスク
-# --------------------------------------------------
+def show_settings(reply_token):
+    reply_flex_safe(
+        reply_token,
+        build_settings(),
+    )
 
-def show_task_list(event, user_id):
-    if not game_is_running():
-        reply_message(event, "ゲーム中のみ使用できます。")
-        return
 
+def show_participants(reply_token):
+    reply_flex_safe(
+        reply_token,
+        build_participants(get_lobby_users()),
+    )
+
+
+def show_role(user_id, reply_token):
     player = get_player_by_user_id(user_id)
 
-    if not is_alive(player):
-        reply_message(event, "脱落したプレイヤーはタスクを実行できません。")
+    if not player:
+        reply_text_safe(
+            reply_token,
+            "現在のゲームに参加していません。",
+        )
         return
 
-    if is_imposter(player):
-        # チンポスターの偽タスクも表示する
-        pass
-    elif not is_crew(player):
-        reply_message(event, "役職を確認できません。")
+    players = get_players()
+
+    allies = [
+        p for p in players
+        if p.get("role") == "imposter"
+        and p.get("userId") != user_id
+    ]
+
+    try:
+        contents = build_role(player, allies)
+        reply_flex_safe(reply_token, contents)
+    except Exception:
+        logger.exception("役職Flexの作成に失敗しました。")
+
+        role_name = (
+            "インポスター"
+            if player.get("role") == "imposter"
+            else "クルー"
+        )
+
+        message = f"あなたの役職は「{role_name}」です。"
+
+        if player.get("role") == "imposter":
+            names = [p["displayName"] for p in allies]
+            message += "\n仲間: " + (
+                "、".join(names) if names else "あなたのみ"
+            )
+
+        reply_text_safe(reply_token, message)
+
+
+def show_rules(reply_token):
+    reply_flex_safe(
+        reply_token,
+        build_rules(),
+    )
+
+
+# =========================================================
+# 会議・投票
+# =========================================================
+
+def start_meeting_for_player(user_id, reply_token):
+    if not require_game(reply_token):
+        return
+
+    if not require_alive_player(user_id, reply_token):
+        return
+
+    from services.game_state_service import is_meeting_active
+
+    if is_meeting_active():
+        reply_text_safe(
+            reply_token,
+            "すでに会議中です。",
+        )
+        return
+
+    end_time = begin_meeting()
+
+    if not end_time:
+        reply_text_safe(
+            reply_token,
+            "会議を開始できませんでした。",
+        )
+        return
+
+    add_event("緊急会議が開始されました")
+
+    send_group_message(
+        "🚨 緊急会議\n\n"
+        "投票を開始します。\n"
+        "リッチメニューの「投票」から投票先を選んでください。\n\n"
+        "制限時間: 5分"
+    )
+
+    reply_text_safe(
+        reply_token,
+        "会議を開始しました。5分以内に投票してください。",
+    )
+
+
+def show_vote_targets(user_id, reply_token):
+    if not require_game(reply_token):
+        return
+
+    if not require_alive_player(user_id, reply_token):
+        return
+
+    from services.game_state_service import is_meeting_active
+
+    if not is_meeting_active():
+        reply_text_safe(
+            reply_token,
+            "現在、投票できる会議はありません。",
+        )
+        return
+
+    targets = [
+        p for p in get_alive_players()
+        if p["userId"] != user_id
+    ]
+
+    if not targets:
+        reply_text_safe(
+            reply_token,
+            "投票できる相手がいません。",
+        )
+        return
+
+    reply_flex_safe(
+        reply_token,
+        build_player_selection(
+            "投票する相手を選択",
+            targets,
+            "vote",
+        ),
+    )
+
+
+def confirm_vote(user_id, target_id, reply_token):
+    if not require_game(reply_token):
+        return
+
+    if not require_alive_player(user_id, reply_token):
+        return
+
+    from services.game_state_service import is_meeting_active
+
+    if not is_meeting_active():
+        reply_text_safe(
+            reply_token,
+            "会議が終了しているため投票できません。",
+        )
+        return
+
+    target = get_player_by_user_id(target_id)
+
+    if not target or not is_alive(target_id):
+        reply_text_safe(
+            reply_token,
+            "投票先が見つからないか、すでに脱落しています。",
+        )
+        return
+
+    if target_id == user_id:
+        reply_text_safe(
+            reply_token,
+            "自分自身には投票できません。",
+        )
+        return
+
+    reply_flex_safe(
+        reply_token,
+        build_action_confirmation(
+            "vote",
+            target_id,
+            target["displayName"],
+        ),
+    )
+
+
+def register_vote_action(user_id, target_id, reply_token):
+    if not require_game(reply_token):
+        return
+
+    if not require_alive_player(user_id, reply_token):
+        return
+
+    from services.game_state_service import is_meeting_active
+
+    if not is_meeting_active():
+        reply_text_safe(
+            reply_token,
+            "会議が終了しているため投票できません。",
+        )
+        return
+
+    target = get_player_by_user_id(target_id)
+
+    if (
+        not target
+        or not is_alive(target_id)
+        or target_id == user_id
+    ):
+        reply_text_safe(
+            reply_token,
+            "この投票先は選択できません。",
+        )
+        return
+
+    register_vote(user_id, target_id)
+
+    add_event(
+        f"{get_player_name(user_id)}が投票しました"
+    )
+
+    reply_text_safe(
+        reply_token,
+        f"{target['displayName']}への投票を受け付けました。",
+    )
+
+
+# =========================================================
+# タスク
+# =========================================================
+
+def show_tasks(user_id, reply_token):
+    if not require_game(reply_token):
+        return
+
+    if not require_alive_player(user_id, reply_token):
+        return
+
+    if get_player_role(user_id) != "crew":
+        reply_text_safe(
+            reply_token,
+            "インポスターはタスクを実行できません。",
+        )
         return
 
     tasks = get_task_records(user_id)
 
-    reply_flex_message(
-        event,
+    if not tasks:
+        reply_text_safe(
+            reply_token,
+            "割り当てられたタスクがありません。",
+        )
+        return
+
+    reply_flex_safe(
+        reply_token,
         build_task_list(tasks),
     )
 
 
-def select_task(event, user_id, task_number):
-    if not game_is_running():
-        reply_message(event, "ゲームは終了しています。")
+def select_task(user_id, task_number, reply_token):
+    if not require_game(reply_token):
         return
 
-    player = get_player_by_user_id(user_id)
-
-    if not is_alive(player):
-        reply_message(event, "脱落したプレイヤーは操作できません。")
+    if not require_alive_player(user_id, reply_token):
         return
 
-    tasks = get_task_records(user_id)
-
-    selected = next(
-        (
-            task for task in tasks
-            if task["number"] == task_number
-        ),
-        None,
-    )
-
-    if not selected:
-        reply_message(event, "そのタスクは見つかりません。")
+    if get_player_role(user_id) != "crew":
+        reply_text_safe(
+            reply_token,
+            "インポスターはタスクを実行できません。",
+        )
         return
 
-    if selected["completed"]:
-        reply_message(event, "このタスクはすでに完了しています。")
-        return
-
-    reply_flex_message(
-        event,
-        build_task_confirmation(
-            task_number,
-            selected["name"],
-        ),
-    )
-
-
-def confirm_task(event, user_id, task_number):
-    if not game_is_running():
-        reply_message(event, "ゲームは終了しています。")
-        return
-
-    player = get_player_by_user_id(user_id)
-
-    if not is_alive(player):
-        reply_message(event, "脱落したプレイヤーは操作できません。")
+    try:
+        number = int(task_number)
+    except (TypeError, ValueError):
+        reply_text_safe(reply_token, "タスク番号が不正です。")
         return
 
     tasks = get_task_records(user_id)
 
-    selected = next(
-        (
-            task for task in tasks
-            if task["number"] == task_number
-        ),
-        None,
+    if number < 1 or number > len(tasks):
+        reply_text_safe(reply_token, "そのタスクは存在しません。")
+        return
+
+    reply_flex_safe(
+        reply_token,
+        build_task_confirmation(tasks, number),
     )
 
-    if not selected:
-        reply_message(event, "タスクが見つかりません。")
+
+def complete_task_action(user_id, task_number, reply_token):
+    if not require_game(reply_token):
         return
 
-    if selected["completed"]:
-        reply_message(event, "このタスクはすでに完了しています。")
+    if not require_alive_player(user_id, reply_token):
         return
 
-    # サービス側でタスク完了処理
-    result = complete_task(user_id, task_number)
+    if get_player_role(user_id) != "crew":
+        reply_text_safe(
+            reply_token,
+            "インポスターはタスクを実行できません。",
+        )
+        return
+
+    try:
+        number = int(task_number)
+    except (TypeError, ValueError):
+        reply_text_safe(reply_token, "タスク番号が不正です。")
+        return
+
+    result = complete_task(user_id, number)
 
     if not result:
-        reply_message(event, "タスクを完了できませんでした。")
+        reply_text_safe(
+            reply_token,
+            "タスクを完了できませんでした。すでに完了しているか、番号が不正です。",
+        )
         return
 
-    reply_text(
-        event.reply_token,
-        "✅ タスク完了！\n\n" + get_task_progress_text(user_id),
+    progress = get_task_progress(user_id)
+
+    completed = get_completed_tasks()
+    total = get_total_tasks()
+
+    add_event(
+        f"{get_player_name(user_id)}がタスクを完了しました"
     )
 
-    notify_win_if_needed()
+    reply_text_safe(
+        reply_token,
+        "✅ タスク完了！\n\n"
+        f"個人進捗: {progress['completed']} / {progress['total']}\n"
+        f"全体進捗: {completed} / {total}",
+    )
+
+    send_group_message(
+        "📈 全体タスク進捗\n\n"
+        f"{completed} / {total} 完了"
+    )
+
+    check_and_announce_win()
 
 
-# --------------------------------------------------
+# =========================================================
 # 殺害
-# --------------------------------------------------
+# =========================================================
 
-def show_kill_targets(event, user_id):
-    if not game_is_running():
-        reply_message(event, "ゲーム中のみ使用できます。")
+def show_kill_targets(user_id, reply_token):
+    if not require_game(reply_token):
         return
 
-    actor = get_player_by_user_id(user_id)
-
-    if not is_alive(actor) or not is_imposter(actor):
-        reply_message(event, "この操作は生存中のチンポスターのみ使用できます。")
+    if not require_imposter(user_id, reply_token):
         return
 
     if get_pending_kill_notification():
-        reply_message(event, "現在、通知待ちの処理があります。")
+        reply_text_safe(
+            reply_token,
+            "現在、処理待ちの殺害アクションがあります。",
+        )
         return
 
     targets = [
-        player
-        for player in get_alive_players()
-        if player.get("role") == "crew"
+        p for p in get_alive_players()
+        if p.get("role") == "crew"
     ]
 
-    reply_flex_message(
-        event,
+    if not targets:
+        reply_text_safe(
+            reply_token,
+            "選択できるクルーがいません。",
+        )
+        return
+
+    reply_flex_safe(
+        reply_token,
         build_player_selection(
-            "対象プレイヤーを選択",
+            "対象を選択",
             targets,
             "kill",
         ),
     )
 
 
-def select_kill_target(event, user_id, target_id):
-    actor = get_player_by_user_id(user_id)
-    target = get_player_by_user_id(target_id)
-
-    if not game_is_running():
-        reply_message(event, "ゲームは終了しています。")
+def confirm_kill(user_id, target_id, reply_token):
+    if not require_game(reply_token):
         return
 
-    if not is_alive(actor) or not is_imposter(actor):
-        reply_message(event, "この操作は生存中のチンポスターのみ使用できます。")
-        return
-
-    if not is_alive(target) or not is_crew(target):
-        reply_message(event, "対象プレイヤーを選択できません。")
+    if not require_imposter(user_id, reply_token):
         return
 
     if get_pending_kill_notification():
-        reply_message(event, "現在、通知待ちの処理があります。")
+        reply_text_safe(
+            reply_token,
+            "現在、処理待ちの殺害アクションがあります。",
+        )
         return
 
-    reply_flex_message(
-        event,
+    target = get_player_by_user_id(target_id)
+
+    if (
+        not target
+        or not is_alive(target_id)
+        or target.get("role") != "crew"
+    ):
+        reply_text_safe(
+            reply_token,
+            "この対象は選択できません。",
+        )
+        return
+
+    reply_flex_safe(
+        reply_token,
         build_action_confirmation(
-            "操作の確認",
-            f"{target.get('displayName', '対象プレイヤー')}を対象にしますか？",
             "kill",
             target_id,
+            target["displayName"],
         ),
     )
 
 
-def confirm_kill(event, user_id, target_id):
-    actor = get_player_by_user_id(user_id)
-    target = get_player_by_user_id(target_id)
-
-    if not game_is_running():
-        reply_message(event, "ゲームは終了しています。")
+def execute_kill(user_id, target_id, reply_token):
+    if not require_game(reply_token):
         return
 
-    if not is_alive(actor) or not is_imposter(actor):
-        reply_message(event, "この操作は生存中のチンポスターのみ使用できます。")
-        return
-
-    if not is_alive(target) or not is_crew(target):
-        reply_message(event, "対象プレイヤーは選択できません。")
+    if not require_imposter(user_id, reply_token):
         return
 
     if get_pending_kill_notification():
-        reply_message(event, "現在、通知待ちの処理があります。")
+        reply_text_safe(
+            reply_token,
+            "現在、処理待ちの殺害アクションがあります。",
+        )
         return
 
-    success = kill_player_by_user_id(target_id)
+    target = get_player_by_user_id(target_id)
 
-    if not success:
-        reply_message(event, "対象プレイヤーの状態を変更できませんでした。")
+    if (
+        not target
+        or not is_alive(target_id)
+        or target.get("role") != "crew"
+    ):
+        reply_text_safe(
+            reply_token,
+            "この対象は選択できません。",
+        )
         return
 
-    # 5分後にグループへ通知
+    # 5分後に脱落処理とグループ通知を行う。
     schedule_kill_notification(
         target_id,
-        target.get("displayName", "Unknown"),
+        target["displayName"],
         user_id,
     )
 
-    record_event(
-        f"{target.get('displayName', 'プレイヤー')}に関する処理が実行されました。"
-    )
+    add_event("殺害アクションが実行されました")
 
-    reply_text(
-        event.reply_token,
-        "操作を受け付けました。",
-    )
-
-    notify_win_if_needed()
-
-
-# --------------------------------------------------
-# 会議・投票
-# --------------------------------------------------
-
-def start_meeting_action(event, user_id):
-    if not game_is_running():
-        reply_message(event, "ゲーム中のみ使用できます。")
-        return
-
-    player = get_player_by_user_id(user_id)
-
-    if not is_alive(player):
-        reply_message(event, "脱落したプレイヤーは会議を開始できません。")
-        return
-
-    if is_meeting_active():
-        reply_message(event, "すでに会議中です。")
-        return
-
-    begin_meeting()
-
-    record_event("会議が開始されました。")
-
-    send_group_message(
-        "📢 会議開始！\n\n"
-        "会議時間は5分です。\n"
-        "メニューの「投票」から投票してください。"
-    )
-
-    reply_message(event, "会議を開始しました。")
-
-
-def show_vote_targets(event, user_id):
-    if not game_is_running():
-        reply_message(event, "ゲーム中のみ使用できます。")
-        return
-
-    if not is_meeting_active():
-        reply_message(event, "現在会議中ではありません。")
-        return
-
-    voter = get_player_by_user_id(user_id)
-
-    if not is_alive(voter):
-        reply_message(event, "脱落したプレイヤーは投票できません。")
-        return
-
-    targets = [
-        player
-        for player in get_alive_players()
-        if player.get("userId") != user_id
-    ]
-
-    reply_flex_message(
-        event,
-        build_player_selection(
-            "投票先を選択",
-            targets,
-            "vote",
-        ),
+    reply_text_safe(
+        reply_token,
+        "アクションを受け付けました。\n"
+        "処理は5分後に反映されます。",
     )
 
 
-def select_vote_target(event, user_id, target_id):
-    if not game_is_running() or not is_meeting_active():
-        reply_message(event, "現在投票できません。")
+def process_pending_kill():
+    pending = get_pending_kill_notification()
+
+    if not pending:
         return
 
-    voter = get_player_by_user_id(user_id)
+    notify_at = pending.get("notifyAt")
+
+    if not notify_at:
+        return
+
+    if now_jst() < notify_at:
+        return
+
+    target_id = pending.get("userId")
+    display_name = pending.get("displayName")
+
     target = get_player_by_user_id(target_id)
 
-    if not is_alive(voter):
-        reply_message(event, "脱落したプレイヤーは投票できません。")
-        return
+    if target and is_alive(target_id):
+        kill_player_by_user_id(target_id)
 
-    if not is_alive(target) or target_id == user_id:
-        reply_message(event, "そのプレイヤーには投票できません。")
-        return
+        add_event(f"{display_name}が脱落しました")
 
-    reply_flex_message(
-        event,
-        build_action_confirmation(
-            "投票確認",
-            f"{target.get('displayName', '対象プレイヤー')}に投票しますか？",
-            "vote",
-            target_id,
-        ),
-    )
+        send_group_message(
+            "💀 プレイヤーが脱落しました。\n\n"
+            f"{display_name}"
+        )
+
+    clear_pending_kill_notification()
+    check_and_announce_win()
 
 
-def confirm_vote(event, user_id, target_id):
-    if not game_is_running() or not is_meeting_active():
-        reply_message(event, "投票時間が終了しています。")
-        return
-
-    voter = get_player_by_user_id(user_id)
-    target = get_player_by_user_id(target_id)
-
-    if not is_alive(voter):
-        reply_message(event, "脱落したプレイヤーは投票できません。")
-        return
-
-    if not is_alive(target) or target_id == user_id:
-        reply_message(event, "そのプレイヤーには投票できません。")
-        return
-
-    # user_idで投票者を識別し、target_idで投票先を保存
-    register_vote(user_id, target_id)
-
-    reply_text(event.reply_token, "投票を受け付けました。")
-
-    record_event(
-        f"{voter.get('displayName', 'プレイヤー')}が投票しました。"
-    )
-
-
-# --------------------------------------------------
+# =========================================================
 # サボタージュ
-# --------------------------------------------------
+# =========================================================
 
-def begin_sabotage(event, user_id):
-    if not game_is_running():
-        reply_message(event, "ゲーム中のみ使用できます。")
+def begin_sabotage(user_id, reply_token):
+    if not require_game(reply_token):
         return
 
-    player = get_player_by_user_id(user_id)
-
-    if not is_alive(player) or not is_imposter(player):
-        reply_message(event, "生存中のチンポスターのみ使用できます。")
+    if not require_imposter(user_id, reply_token):
         return
+
+    from services.game_state_service import is_sabotage_active
 
     if is_sabotage_active():
-        reply_message(event, "すでにサボタージュが発生しています。")
+        reply_text_safe(
+            reply_token,
+            "すでにサボタージュが発生しています。",
+        )
         return
 
     begin_sabotage_input(user_id)
-    waiting_sabotage_users.add(user_id)
 
-    reply_message(
-        event,
-        "サボタージュの内容をテキストで送信してください。",
+    reply_text_safe(
+        reply_token,
+        "サボタージュの内容をメッセージで入力してください。",
     )
 
 
-def handle_sabotage_text(event, user_id, text):
-    if user_id not in waiting_sabotage_users:
+def handle_sabotage_text(user_id, text, reply_token):
+    if not waiting_for_text(user_id):
         return False
 
-    player = get_player_by_user_id(user_id)
-
-    waiting_sabotage_users.discard(user_id)
-    finish_input(user_id)
-
-    if not game_is_running():
-        reply_message(event, "ゲームは終了しています。")
-        return True
-
-    if not is_alive(player) or not is_imposter(player):
-        reply_message(event, "サボタージュを実行できません。")
+    if not game_is_running() or not is_alive_imposter(user_id):
+        finish_input(user_id)
+        reply_text_safe(
+            reply_token,
+            "現在この操作は実行できません。",
+        )
         return True
 
     if not text.strip():
-        reply_message(event, "内容が空です。もう一度操作してください。")
+        reply_text_safe(
+            reply_token,
+            "サボタージュの内容を入力してください。",
+        )
         return True
+
+    finish_input(user_id)
 
     deadline = activate_sabotage(text.strip())
 
-    record_event("サボタージュが発生しました。")
+    if not deadline:
+        reply_text_safe(
+            reply_token,
+            "サボタージュを開始できませんでした。",
+        )
+        return True
+
+    add_event("サボタージュが発生しました")
 
     send_group_message(
-        "🚨 サボタージュ発生！\n\n"
+        "🚨 サボタージュ発生\n\n"
         f"{text.strip()}\n\n"
-        "アナルーは2時間以内に対処してください。"
+        "クルーは2時間以内に対処してください。"
     )
 
-    reply_message(event, "サボタージュを送信しました。")
+    reply_text_safe(
+        reply_token,
+        "サボタージュをグループへ通知しました。",
+    )
 
     return True
 
 
-def resolve_sabotage_action(event, user_id):
-    if not game_is_running():
-        reply_message(event, "ゲーム中のみ使用できます。")
+def resolve_sabotage_action(user_id, reply_token):
+    if not require_game(reply_token):
         return
 
-    player = get_player_by_user_id(user_id)
-
-    if not is_crew(player):
-        reply_message(event, "アナルーのみ対処できます。")
+    if not require_alive_player(user_id, reply_token):
         return
+
+    if get_player_role(user_id) != "crew":
+        reply_text_safe(
+            reply_token,
+            "クルーのみ対処できます。",
+        )
+        return
+
+    from services.game_state_service import (
+        is_sabotage_active,
+        get_value,
+    )
 
     if not is_sabotage_active():
-        reply_message(event, "現在対処が必要なサボタージュはありません。")
+        reply_text_safe(
+            reply_token,
+            "現在、対処するサボタージュはありません。",
+        )
         return
 
-    resolve_sabotage()
+    sabotage_text = get_value("sabotageText")
 
-    record_event("サボタージュが対処されました。")
+    if not resolve_sabotage():
+        reply_text_safe(
+            reply_token,
+            "サボタージュを解決できませんでした。",
+        )
+        return
+
+    add_event("サボタージュが解決されました")
 
     send_group_message(
-        "✅ サボタージュが対処されました！"
+        "✅ サボタージュ解決\n\n"
+        f"{sabotage_text}\n\n"
+        "クルーが対処しました。"
     )
 
-    reply_message(event, "対処完了！")
-
-
-# --------------------------------------------------
-# 設定メニュー
-# --------------------------------------------------
-
-def show_settings(event):
-    reply_flex_message(event, build_settings())
-
-
-def show_participants(event):
-    if not game_is_running():
-        reply_message(event, "現在ゲームは進行していません。")
-        return
-
-    reply_flex_message(
-        event,
-        build_participants(get_players()),
+    reply_text_safe(
+        reply_token,
+        "サボタージュを解決しました。",
     )
 
 
-def show_my_role(event, user_id):
-    player = get_player_by_user_id(user_id)
-
-    if not game_is_running() or not player:
-        reply_message(event, "役職を確認できません。")
-        return
-
-    allies = []
-
-    if is_imposter(player):
-        allies = [
-            p.get("displayName", "Unknown")
-            for p in get_players()
-            if is_imposter(p) and p.get("userId") != user_id
-        ]
-
-    reply_flex_message(
-        event,
-        build_role(player.get("role"), allies),
-    )
-
-
-def join_action(event, user_id):
-    save_user(user_id)
-
-    result = join_user(user_id)
-
-    if result:
-        reply_message(event, "参加登録しました。")
-    else:
-        reply_message(event, "すでに参加登録されています。")
-
-
-def leave_action(event, user_id):
-    if game_is_running():
-        reply_message(event, "ゲーム中は離脱できません。")
-        return
-
-    result = leave_user(user_id)
-
-    if result:
-        reply_message(event, "参加登録を解除しました。")
-    else:
-        reply_message(event, "参加登録されていません。")
-
-
-def admin_start(event, user_id):
-    if ADMIN_ID and user_id != ADMIN_ID:
-        reply_message(event, "管理者のみ実行できます。")
-        return
-
-    success, message = start_game()
-    reply_message(event, message)
-
-
-def admin_end(event, user_id):
-    if ADMIN_ID and user_id != ADMIN_ID:
-        reply_message(event, "管理者のみ実行できます。")
-        return
-
-    if end_game("ゲームが終了しました。"):
-        reply_message(event, "ゲームを終了しました。")
-    else:
-        reply_message(event, "ゲームは進行していません。")
-
-
-# --------------------------------------------------
-# メニュー切り替え
-# --------------------------------------------------
-
-def switch_common_menu(event, user_id):
-    try:
-        switch_to_common(user_id)
-        reply_message(event, "共通メニューに切り替えました。")
-    except Exception:
-        logger.exception("メニュー切り替えに失敗しました。")
-        reply_message(event, "メニュー切り替えに失敗しました。")
-
-
-def switch_role_menu(event, user_id):
-    if not game_is_running():
-        reply_message(event, "ゲーム中のみ役職別メニューを使用できます。")
-        return
-
-    player = get_player_by_user_id(user_id)
-
-    if not player:
-        reply_message(event, "プレイヤー情報がありません。")
-        return
-
-    try:
-        switch_to_role(user_id, player.get("role"))
-        reply_message(event, "役職別メニューに切り替えました。")
-    except Exception:
-        logger.exception("メニュー切り替えに失敗しました。")
-        reply_message(event, "メニュー切り替えに失敗しました。")
-
-
-# --------------------------------------------------
+# =========================================================
 # Postback処理
-# --------------------------------------------------
+# =========================================================
 
-def parse_postback_data(data):
-    parsed = parse_qs(data, keep_blank_values=True)
-
-    result = {}
-
-    for key, values in parsed.items():
-        result[key] = values[0] if values else ""
-
-    return result
-
-
+@handler.add(PostbackEvent)
 def handle_postback(event):
     user_id = getattr(event.source, "user_id", None)
 
     if not user_id:
         return
 
-    data = parse_postback_data(event.postback.data)
+    data = parse_postback(event.postback.data)
     action = data.get("action", "")
+    target_id = data.get("target_id", "")
+    task_number = data.get("task_number", "")
+
+    logger.info(
+        "POSTBACK: user=%s action=%s",
+        user_id,
+        action,
+    )
 
     try:
         if action == "status":
-            show_status(event, user_id)
-
-        elif action == "settings":
-            show_settings(event)
-
-        elif action == "participants":
-            show_participants(event)
-
-        elif action == "my_role":
-            show_my_role(event, user_id)
-
-        elif action == "rules":
-            reply_flex_message(event, build_rules())
-
-        elif action == "join":
-            join_action(event, user_id)
-
-        elif action == "leave":
-            leave_action(event, user_id)
-
-        elif action == "start":
-            admin_start(event, user_id)
-
-        elif action == "end":
-            admin_end(event, user_id)
+            show_status(user_id, event.reply_token)
 
         elif action == "meeting":
-            start_meeting_action(event, user_id)
+            start_meeting_for_player(user_id, event.reply_token)
 
         elif action == "vote":
-            show_vote_targets(event, user_id)
+            show_vote_targets(user_id, event.reply_token)
 
         elif action == "vote_select":
-            target_id = data.get("target_id")
-            select_vote_target(event, user_id, target_id)
+            confirm_vote(
+                user_id,
+                target_id,
+                event.reply_token,
+            )
 
         elif action == "vote_confirm":
-            target_id = data.get("target_id")
-            confirm_vote(event, user_id, target_id)
+            register_vote_action(
+                user_id,
+                target_id,
+                event.reply_token,
+            )
 
         elif action == "task_list":
-            show_task_list(event, user_id)
+            show_tasks(user_id, event.reply_token)
 
         elif action == "task_select":
-            number = int(data.get("task_number", "0"))
-            select_task(event, user_id, number)
+            select_task(
+                user_id,
+                task_number,
+                event.reply_token,
+            )
 
-        elif action == "task_complete":
-            number = int(data.get("task_number", "0"))
-            confirm_task(event, user_id, number)
+        elif action == "task_confirm":
+            complete_task_action(
+                user_id,
+                task_number,
+                event.reply_token,
+            )
 
         elif action == "kill":
-            show_kill_targets(event, user_id)
+            show_kill_targets(user_id, event.reply_token)
 
         elif action == "kill_select":
-            target_id = data.get("target_id")
-            select_kill_target(event, user_id, target_id)
+            confirm_kill(
+                user_id,
+                target_id,
+                event.reply_token,
+            )
 
         elif action == "kill_confirm":
-            target_id = data.get("target_id")
-            confirm_kill(event, user_id, target_id)
+            execute_kill(
+                user_id,
+                target_id,
+                event.reply_token,
+            )
 
         elif action == "sabotage":
-            begin_sabotage(event, user_id)
+            begin_sabotage(user_id, event.reply_token)
 
         elif action == "resolve_sabotage":
-            resolve_sabotage_action(event, user_id)
+            resolve_sabotage_action(
+                user_id,
+                event.reply_token,
+            )
+
+        elif action == "settings":
+            show_settings(event.reply_token)
+
+        elif action == "participants":
+            show_participants(event.reply_token)
+
+        elif action == "role":
+            show_role(user_id, event.reply_token)
+
+        elif action == "rules":
+            show_rules(event.reply_token)
+
+        elif action == "join":
+            join_user(user_id)
+            reply_text_safe(
+                event.reply_token,
+                "参加登録しました。",
+            )
+
+        elif action == "leave":
+            if game_is_running():
+                reply_text_safe(
+                    event.reply_token,
+                    "ゲーム中は離脱できません。",
+                )
+                return
+
+            leave_user(user_id)
+            reply_text_safe(
+                event.reply_token,
+                "参加を取り消しました。",
+            )
+
+        elif action == "start":
+            if user_id != ADMIN_ID:
+                reply_text_safe(
+                    event.reply_token,
+                    "ゲームを開始できるのは管理者のみです。",
+                )
+                return
+
+            start_game(event.reply_token)
+
+        elif action == "end":
+            if user_id != ADMIN_ID:
+                reply_text_safe(
+                    event.reply_token,
+                    "ゲームを終了できるのは管理者のみです。",
+                )
+                return
+
+            if not game_is_running():
+                reply_text_safe(
+                    event.reply_token,
+                    "ゲームは進行していません。",
+                )
+                return
+
+            end_game("🏁 管理者によってゲームが終了しました。")
+            reply_text_safe(
+                event.reply_token,
+                "ゲームを終了しました。",
+            )
 
         elif action == "common_menu":
-            switch_common_menu(event, user_id)
+            switch_to_common(user_id)
+            reply_text_safe(
+                event.reply_token,
+                "メインメニューに切り替えました。",
+            )
 
         elif action == "role_menu":
-            switch_role_menu(event, user_id)
+            if not game_is_running():
+                reply_text_safe(
+                    event.reply_token,
+                    "ゲーム中のみ役職別メニューを利用できます。",
+                )
+                return
 
-        elif action == "cancel":
-            reply_message(event, "操作をキャンセルしました。")
+            role = get_player_role(user_id)
+
+            if role:
+                switch_to_role(user_id, role)
+                reply_text_safe(
+                    event.reply_token,
+                    "役職別メニューに切り替えました。",
+                )
+            else:
+                reply_text_safe(
+                    event.reply_token,
+                    "現在のゲームに参加していません。",
+                )
 
         else:
-            reply_message(event, "不明な操作です。")
+            reply_text_safe(
+                event.reply_token,
+                "この操作はまだ対応していません。",
+            )
 
     except Exception:
-        logger.exception(
-            "Postback処理に失敗しました: action=%s",
-            action,
+        logger.exception("Postback処理に失敗しました。")
+        reply_text_safe(
+            event.reply_token,
+            "処理中にエラーが発生しました。ログを確認してください。",
         )
 
-        try:
-            reply_message(
-                event,
-                "処理中にエラーが発生しました。管理者にログを確認してもらってください。",
-            )
-        except Exception:
-            logger.exception("エラー通知にも失敗しました。")
 
+# =========================================================
+# LINEメッセージ処理
+# =========================================================
 
-@handler.add(PostbackEvent)
-def postback_handler(event):
-    handle_postback(event)
-
-
-# --------------------------------------------------
-# メッセージ処理
-# --------------------------------------------------
-
-def is_bot_mentioned(event):
-    source = event.source
-
-    if not (
-        getattr(source, "group_id", None)
-        or getattr(source, "room_id", None)
-    ):
-        return True
-
-    mention = getattr(event.message, "mention", None)
-    mentionees = getattr(mention, "mentionees", []) if mention else []
-
-    if not mentionees:
-        return False
-
-    try:
-        bot_user_id = line_bot_api.get_bot_info().user_id
-    except Exception:
-        logger.exception("Bot情報の取得に失敗しました。")
-        return False
-
-    for mentionee in mentionees:
-        if isinstance(mentionee, dict):
-            mentioned_user_id = (
-                mentionee.get("userId")
-                or mentionee.get("user_id")
-            )
-            is_self = mentionee.get("is_self", False)
-        else:
-            mentioned_user_id = (
-                getattr(mentionee, "user_id", None)
-                or getattr(mentionee, "userId", None)
-            )
-            is_self = getattr(mentionee, "is_self", False)
-
-        if is_self or mentioned_user_id == bot_user_id:
-            return True
-
-    return False
-
-
-@handler.add(MessageEvent, message=TextMessage)
-def message_handler(event):
-    user_id = getattr(event.source, "user_id", None)
-    text = event.message.text.strip()
-
-    source = event.source
+def get_source_id(source):
     group_id = getattr(source, "group_id", None)
     room_id = getattr(source, "room_id", None)
 
-    if not is_bot_mentioned(event):
-        return
+    return group_id or room_id
 
-    if group_id:
-        set_value("groupId", group_id)
-    elif room_id:
-        set_value("groupId", room_id)
 
-    if user_id:
+@handler.add(FollowEvent)
+def handle_follow(event):
+    user_id = event.source.user_id
+
+    try:
         save_user(user_id)
+        switch_to_common(user_id)
+    except Exception:
+        logger.exception("友だち追加処理に失敗しました。")
 
-    # サボタージュ入力待ちを優先
-    if user_id and handle_sabotage_text(event, user_id, text):
-        return
-
-    # 通常メッセージは基本的にメニュー操作へ誘導
-    if text in ("こんにちは", "こん", "ヘルプ", "help"):
-        reply_text(
-            event.reply_token,
-            "Among Gayへようこそ！\n\n"
-            "操作はリッチメニューから行えます。\n"
-            "詳しい操作は「設定」を開いてください。",
-        )
-        return
-
-    if text == "状況":
-        show_status(event, user_id)
-        return
-
-    if text == "設定":
-        show_settings(event)
-        return
-
-    if text == "開始":
-        admin_start(event, user_id)
-        return
-
-    if text == "終了":
-        admin_end(event, user_id)
-        return
-
-    reply_text(
+    reply_text_safe(
         event.reply_token,
-        "操作はリッチメニューから行ってください。",
+        "Among Gayへようこそ！\n\n"
+        "ゲームへの参加・設定はメニューから行えます。",
     )
 
 
-# --------------------------------------------------
+@handler.add(JoinEvent)
+def handle_join(event):
+    source_id = get_source_id(event.source)
+
+    if source_id:
+        set_value("groupId", source_id)
+
+    logger.info("Botがグループに参加しました: %s", source_id)
+
+
+@handler.add(MessageEvent, message=TextMessage)
+def handle_message(event):
+    user_id = getattr(event.source, "user_id", None)
+    text = (event.message.text or "").strip()
+    source_id = get_source_id(event.source)
+
+    if not user_id:
+        return
+
+    if source_id:
+        set_value("groupId", source_id)
+
+    try:
+        save_user(user_id)
+
+        # サボタージュの説明入力待ちを優先する。
+        if waiting_for_text(user_id):
+            handle_sabotage_text(
+                user_id,
+                text,
+                event.reply_token,
+            )
+            return
+
+        # 旧コマンドとの互換性を最低限残す。
+        if text in ("ヘルプ", "help", "こんにちは"):
+            reply_text_safe(
+                event.reply_token,
+                "操作はリッチメニューから行えます。\n\n"
+                "メインメニュー: 状況・会議・投票・設定\n"
+                "クルーメニュー: タスク・対処完了\n"
+                "インポスターメニュー: 殺害・サボタージュ",
+            )
+            return
+
+        if text == "開始":
+            if user_id != ADMIN_ID:
+                reply_text_safe(
+                    event.reply_token,
+                    "ゲームを開始できるのは管理者のみです。",
+                )
+                return
+
+            start_game(event.reply_token)
+            return
+
+        if text == "終了":
+            if user_id != ADMIN_ID:
+                reply_text_safe(
+                    event.reply_token,
+                    "ゲームを終了できるのは管理者のみです。",
+                )
+                return
+
+            end_game("🏁 管理者によってゲームが終了しました。")
+            reply_text_safe(
+                event.reply_token,
+                "ゲームを終了しました。",
+            )
+            return
+
+        if text == "参加":
+            join_user(user_id)
+            reply_text_safe(
+                event.reply_token,
+                "参加登録しました。",
+            )
+            return
+
+        if text == "離脱":
+            if game_is_running():
+                reply_text_safe(
+                    event.reply_token,
+                    "ゲーム中は離脱できません。",
+                )
+                return
+
+            leave_user(user_id)
+            reply_text_safe(
+                event.reply_token,
+                "参加を取り消しました。",
+            )
+            return
+
+    except Exception:
+        logger.exception("LINEメッセージ処理に失敗しました。")
+        reply_text_safe(
+            event.reply_token,
+            "処理中にエラーが発生しました。",
+        )
+
+
+# =========================================================
 # タイマー監視
-# --------------------------------------------------
+# =========================================================
 
 async def timer_monitor():
     while True:
         try:
             if game_is_running():
+                process_pending_kill()
 
-                # 殺害後5分の通知
-                pending = get_pending_kill_notification()
-
-                if pending:
-                    notify_at = pending.get("notifyAt")
-
-                    if notify_at and now_jst() >= notify_at:
-                        send_group_message(
-                            "📢 プレイヤー脱落\n\n"
-                            f"{pending['displayName']} が脱落しました。"
-                        )
-
-                        clear_pending_kill_notification()
-
-                        record_event(
-                            f"{pending['displayName']}が脱落しました。"
-                        )
-
-                        notify_win_if_needed()
-
-                # 会議終了
                 if meeting_expired():
-                    result_message = finish_meeting()
+                    result = finish_meeting()
 
-                    send_group_message(result_message)
+                    if isinstance(result, dict):
+                        message = result.get(
+                            "message",
+                            "投票が終了しました。",
+                        )
+                    else:
+                        message = str(result)
 
-                    record_event("会議が終了しました。")
+                    send_group_message(message)
+                    add_event("会議が終了しました")
+                    check_and_announce_win()
 
-                    notify_win_if_needed()
-
-                # サボタージュの制限時間超過
-                if sabotage_failed():
+                if game_is_running() and sabotage_failed():
                     resolve_sabotage()
 
                     end_game(
-                        "💀 チンポスターの勝利！\n\n"
-                        "サボタージュの制限時間を超過しました。"
+                        "💀 IMPOSTOR WIN\n\n"
+                        "サボタージュの制限時間を超過しました。\n"
+                        "クルーが制限時間内に対処できなかったため、"
+                        "インポスターの勝利です。"
                     )
 
-        except asyncio.CancelledError:
-            raise
         except Exception:
             logger.exception("タイマー監視中にエラーが発生しました。")
 
@@ -1280,6 +1498,14 @@ async def timer_monitor():
 @app.on_event("startup")
 async def startup_event():
     app.state.timer_task = asyncio.create_task(timer_monitor())
+
+    # Rich Menuが未作成の場合に備え、作成処理を試みる。
+    try:
+        create_all_rich_menus()
+    except Exception:
+        logger.exception(
+            "Rich Menuの作成に失敗しました。画像・LINE設定を確認してください。"
+        )
 
 
 @app.on_event("shutdown")
@@ -1295,37 +1521,38 @@ async def shutdown_event():
             pass
 
 
-# --------------------------------------------------
+# =========================================================
 # FastAPI
-# --------------------------------------------------
+# =========================================================
 
 @app.get("/")
-async def root():
+def root():
     return {"status": "ok"}
 
 
-@app.head("/")
-async def root_head():
-    return {}
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "game_running": game_is_running(),
+    }
 
 
 @app.post("/callback")
 async def callback(request: Request):
-    signature = request.headers.get("X-Line-Signature", "")
+    signature = request.headers.get("X-Line-Signature")
     body = await request.body()
 
     try:
-        handler.handle(body.decode("utf-8"), signature)
-    except InvalidSignatureError:
+        handler.handle(
+            body.decode("utf-8"),
+            signature,
+        )
+    except Exception as exc:
+        logger.exception("LINE webhookの処理に失敗しました。")
         raise HTTPException(
             status_code=400,
-            detail="Invalid signature",
-        )
-    except Exception:
-        logger.exception("LINE Webhookの処理に失敗しました。")
-        raise HTTPException(
-            status_code=500,
             detail="Webhook processing failed",
-        )
+        ) from exc
 
-    return {"status": "ok"}
+    return "OK"
