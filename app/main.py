@@ -19,10 +19,7 @@ from config.line_client import (
     reply_flex,
 )
 
-from config.settings import (
-    ADMIN_ID,
-    IMPOSTER_COUNT,
-)
+from config.settings import ADMIN_ID
 
 from services.user_service import (
     save_user,
@@ -107,7 +104,6 @@ from services.flex_message_service import (
 
 from services.rich_menu_service import (
     create_all_rich_menus,
-    switch_user_menu,
     switch_to_common,
     switch_to_role,
 )
@@ -123,6 +119,10 @@ logger = logging.getLogger(__name__)
 app = FastAPI()
 
 timer_task = None
+
+# 開始時のインポスター人数入力待ち
+# 同時に複数の管理者が開始処理を進めないようにする
+pending_start_user_id = None
 
 
 # =====================================
@@ -211,17 +211,10 @@ def get_player_name(user_id):
 def initialize_user_menus():
     """
     登録済みユーザーにリッチメニューを紐付ける。
-
-    ゲーム中：
-        プレイヤーの役職に応じたメニュー
-
-    ゲーム中ではない場合：
-        共通メニュー
     """
 
     try:
         if game_is_running():
-
             players = get_players()
 
             for player in players:
@@ -247,7 +240,6 @@ def initialize_user_menus():
                     )
 
         else:
-
             users = get_all_users()
 
             for user in users:
@@ -282,10 +274,6 @@ def initialize_user_menus():
 # =====================================
 
 def get_mentionee_value(mentionee, snake_name, camel_name=None):
-    """
-    SDKのオブジェクト形式・辞書形式の両方に対応する。
-    """
-
     if isinstance(mentionee, dict):
         if snake_name in mentionee:
             return mentionee.get(snake_name)
@@ -323,13 +311,7 @@ def get_mentionee_value(mentionee, snake_name, camel_name=None):
 
 def is_bot_mentioned(event, destination=None):
     """
-    グループ・ルームでBOT自身が
-    メンションされているか確認する。
-
-    判定方法：
-    1. is_self が True
-    2. mentionee.user_id と destination が一致
-
+    グループ・ルームではBOTへのメンションを必須にする。
     個人チャットではメンション不要。
     """
 
@@ -354,15 +336,12 @@ def is_bot_mentioned(event, destination=None):
         return False
 
     for mentionee in mentionees:
-
-        # LINE公式のisSelf判定
         is_self = get_mentionee_value(
             mentionee,
             "is_self",
             "isSelf",
         )
 
-        # BOT自身のユーザーIDとの照合
         mention_user_id = get_mentionee_value(
             mentionee,
             "user_id",
@@ -382,12 +361,10 @@ def is_bot_mentioned(event, destination=None):
             destination,
         )
 
-        # 方法1：isSelfがTrue
         if is_self is True:
             logger.info("BOTへのメンションを確認しました（isSelf）")
             return True
 
-        # 方法2：BOTのユーザーIDと一致
         if (
             destination
             and mention_user_id
@@ -397,16 +374,10 @@ def is_bot_mentioned(event, destination=None):
             return True
 
     logger.info("BOTへのメンションではありません")
-
     return False
 
 
 def utf16_index_to_python_index(text, index):
-    """
-    LINEのUTF-16インデックスを
-    Python文字列のインデックスに変換する。
-    """
-
     try:
         target = int(index)
     except (TypeError, ValueError):
@@ -424,10 +395,6 @@ def utf16_index_to_python_index(text, index):
 
 
 def remove_mentions_from_text(event):
-    """
-    メンション部分を本文から取り除く。
-    """
-
     text = event.message.text
 
     mention = getattr(event.message, "mention", None)
@@ -443,16 +410,8 @@ def remove_mentions_from_text(event):
     ranges = []
 
     for mentionee in mentionees:
-
-        index = get_mentionee_value(
-            mentionee,
-            "index",
-        )
-
-        length = get_mentionee_value(
-            mentionee,
-            "length",
-        )
+        index = get_mentionee_value(mentionee, "index")
+        length = get_mentionee_value(mentionee, "length")
 
         if index is None or length is None:
             continue
@@ -488,7 +447,11 @@ def remove_mentions_from_text(event):
 # =====================================
 
 def end_game(message):
+    global pending_start_user_id
+
     set_value("status", "finished")
+
+    pending_start_user_id = None
 
     stop_meeting()
     stop_sabotage()
@@ -516,10 +479,137 @@ def check_and_announce_win():
 
 
 # =====================================
+# ゲーム開始人数の受付
+# =====================================
+
+def request_game_start(reply_token, user_id):
+    """
+    ゲームを即開始せず、管理者から人数を受け取る。
+    """
+
+    global pending_start_user_id
+
+    if not is_admin(user_id):
+        reply_text(reply_token, "管理者のみ実行できます。")
+        return
+
+    if game_is_running():
+        reply_text(reply_token, "すでにゲームが進行中です。")
+        return
+
+    if pending_start_user_id is not None:
+        if str(pending_start_user_id) == str(user_id):
+            reply_text(
+                reply_token,
+                "すでにインポスター人数の入力待ちです。\n"
+                "人数を数字で入力してください。\n"
+                "取り消す場合は「キャンセル」と送信してください。",
+            )
+        else:
+            reply_text(
+                reply_token,
+                "別の管理者による開始処理が進行中です。",
+            )
+        return
+
+    lobby_users = get_lobby_users()
+
+    if len(lobby_users) < 3:
+        reply_text(
+            reply_token,
+            "ゲーム開始には3人以上の参加が必要です。",
+        )
+        return
+
+    if not get_group_id():
+        reply_text(
+            reply_token,
+            "グループIDが取得できていません。",
+        )
+        return
+
+    pending_start_user_id = str(user_id)
+
+    reply_text(
+        reply_token,
+        "チンポスターは何人にしますか？\n\n"
+        f"参加人数：{len(lobby_users)}人\n"
+        f"入力できる人数：1〜{len(lobby_users) - 1}人\n\n"
+        "数字だけで入力してください。\n"
+        "取り消す場合は「キャンセル」と送信してください。",
+    )
+
+
+def handle_imposter_count_input(reply_token, user_id, text):
+    """
+    管理者の人数入力を受け付ける。
+    入力者が違う場合は待機状態を維持する。
+    """
+
+    global pending_start_user_id
+
+    if pending_start_user_id is None:
+        return False
+
+    if str(user_id) != str(pending_start_user_id):
+        return False
+
+    if text == "キャンセル":
+        pending_start_user_id = None
+
+        reply_text(
+            reply_token,
+            "ゲーム開始をキャンセルしました。",
+        )
+        return True
+
+    if not text.isdecimal():
+        reply_text(
+            reply_token,
+            "人数は半角または全角の数字で入力してください。\n"
+            "取り消す場合は「キャンセル」と送信してください。",
+        )
+        return True
+
+    try:
+        imposter_count = int(text)
+    except (TypeError, ValueError):
+        reply_text(
+            reply_token,
+            "人数を正しく読み取れませんでした。数字で入力してください。",
+        )
+        return True
+
+    lobby_users = get_lobby_users()
+    player_count = len(lobby_users)
+
+    if imposter_count < 1 or imposter_count >= player_count:
+        reply_text(
+            reply_token,
+            "インポスター人数が不正です。\n"
+            f"現在の参加人数は{player_count}人です。\n"
+            f"1〜{player_count - 1}人で入力してください。",
+        )
+        return True
+
+    pending_start_user_id = None
+
+    success, message = start_game(imposter_count)
+
+    reply_text(reply_token, message)
+
+    return True
+
+
+# =====================================
 # ゲーム開始
 # =====================================
 
-def start_game():
+def start_game(imposter_count):
+    """
+    指定された人数で役職とタスクを割り当ててゲームを開始する。
+    """
+
     if game_is_running():
         return False, "すでにゲームが進行中です。"
 
@@ -528,8 +618,13 @@ def start_game():
     if len(lobby_users) < 3:
         return False, "ゲーム開始には3人以上の参加が必要です。"
 
-    if IMPOSTER_COUNT >= len(lobby_users):
-        return False, "インポスターの人数が多すぎます。"
+    try:
+        imposter_count = int(imposter_count)
+    except (TypeError, ValueError):
+        return False, "インポスター人数が正しくありません。"
+
+    if imposter_count < 1 or imposter_count >= len(lobby_users):
+        return False, "インポスター人数が不正です。"
 
     group_id = get_group_id()
 
@@ -539,7 +634,7 @@ def start_game():
     try:
         assigned_players = assign_roles(
             lobby_users,
-            IMPOSTER_COUNT,
+            imposter_count,
         )
 
         reset_game_state()
@@ -554,16 +649,17 @@ def start_game():
 
         total_tasks = 0
 
+        # 全プレイヤーに3つずつタスクを割り当てる。
+        # 全体タスク数に加算するのはクルーの分だけ。
         for player in assigned_players:
             user_id = player["userId"]
             display_name = player["displayName"]
             role = player["role"]
 
+            tasks = assign_tasks(3)
+
             if role == "crew":
-                tasks = assign_tasks()
                 total_tasks += len(tasks)
-            else:
-                tasks = []
 
             add_player(
                 user_id,
@@ -599,22 +695,33 @@ def start_game():
                     user_id,
                 )
 
-            if role == "crew":
-                tasks = get_player_tasks(user_id)
+            # クルー・チンポスターの両方に個人タスクを送信
+            tasks = get_player_tasks(user_id)
 
-                if tasks:
-                    task_message = build_task_message(tasks)
+            if tasks:
+                task_message = build_task_message(tasks)
 
-                    send_private_message(
-                        user_id,
-                        task_message,
-                    )
+                send_private_message(
+                    user_id,
+                    task_message,
+                )
+
+        crew_count = len(assigned_players) - imposter_count
 
         send_group_message(
             "【ゲーム開始】\n\n"
             f"参加人数：{len(assigned_players)}人\n"
-            f"インポスター：{IMPOSTER_COUNT}人\n\n"
-            "ゲームを開始しました。"
+            f"チンポスター：{imposter_count}人\n"
+            f"アナルー：{crew_count}人\n\n"
+            "ゲームを開始しました。",
+        )
+
+        logger.info(
+            "ゲーム開始: players=%s imposters=%s crews=%s total_tasks=%s",
+            len(assigned_players),
+            imposter_count,
+            crew_count,
+            total_tasks,
         )
 
         return True, "ゲームを開始しました。"
@@ -646,10 +753,7 @@ def show_tasks(reply_token, user_id):
         reply_text(reply_token, "生存しているプレイヤーのみ利用できます。")
         return
 
-    if player.get("role") != "crew":
-        reply_text(reply_token, "クルーのみタスクを確認できます。")
-        return
-
+    # チンポスターにも個人タスクを表示する
     tasks = get_player_tasks(user_id)
 
     if not tasks:
@@ -677,10 +781,8 @@ def confirm_task(reply_token, user_id, task_number):
         reply_text(reply_token, "生存しているプレイヤーのみ利用できます。")
         return
 
-    if player.get("role") != "crew":
-        reply_text(reply_token, "クルーのみタスクを完了できます。")
-        return
-
+    # チンポスターも自分のタスクを完了できる。
+    # 全体進捗への加算はtask_service側でクルーだけに限定する。
     result = complete_task(
         user_id,
         task_number,
@@ -773,7 +875,7 @@ def start_meeting_process(reply_token, user_id):
     send_group_message(
         "【会議開始】\n\n"
         "会議を開始しました。\n"
-        "投票を行ってください。"
+        "投票を行ってください。",
     )
 
     show_vote_selection(
@@ -891,7 +993,7 @@ def process_pending_kill():
 
         send_group_message(
             "【プレイヤー脱落】\n\n"
-            f"{target_name or target.get('displayName', 'プレイヤー')}が脱落しました。"
+            f"{target_name or target.get('displayName', 'プレイヤー')}が脱落しました。",
         )
 
         check_and_announce_win()
@@ -961,8 +1063,7 @@ def handle_sabotage_text(reply_token, user_id, text):
     )
 
     send_group_message(
-        "【サボタージュ発生】\n\n"
-        + text
+        "【サボタージュ発生】\n\n" + text
     )
 
     return True
@@ -996,7 +1097,7 @@ def handle_resolve_sabotage(reply_token, user_id):
 
     send_group_message(
         "【サボタージュ解除】\n\n"
-        "サボタージュが解除されました。"
+        "サボタージュが解除されました。",
     )
 
 
@@ -1334,12 +1435,10 @@ def handle_postback(event):
         return
 
     if action == "start":
-        if not is_admin(user_id):
-            reply_text(reply_token, "管理者のみ実行できます。")
-            return
-
-        success, message = start_game()
-        reply_text(reply_token, message)
+        request_game_start(
+            reply_token,
+            user_id,
+        )
         return
 
     if action == "end":
@@ -1422,7 +1521,6 @@ def handle_message(event, destination=None):
         )
         return
 
-    # メンション部分を除去してコマンドを取得
     text = normalize_command_text(
         remove_mentions_from_text(event)
     )
@@ -1441,7 +1539,18 @@ def handle_message(event, destination=None):
         )
         return
 
-    # サボタージュ入力待ちを優先
+    # インポスター人数の入力待ちを優先
+    if pending_start_user_id is not None:
+        handled = handle_imposter_count_input(
+            reply_token,
+            user_id,
+            text,
+        )
+
+        if handled:
+            return
+
+    # サボタージュ入力待ち
     if waiting_for_text(user_id):
         handled = handle_sabotage_text(
             reply_token,
@@ -1503,12 +1612,10 @@ def handle_message(event, destination=None):
 
     # ゲーム開始
     if text == "開始":
-        if not is_admin(user_id):
-            reply_text(reply_token, "管理者のみ実行できます。")
-            return
-
-        success, message = start_game()
-        reply_text(reply_token, message)
+        request_game_start(
+            reply_token,
+            user_id,
+        )
         return
 
     # ゲーム終了
@@ -1583,7 +1690,6 @@ def on_follow(event):
             display_name,
         )
 
-        # 友だち追加時に共通メニューを紐付ける
         try:
             switch_to_common(user_id)
 
@@ -1634,14 +1740,11 @@ async def timer_monitor():
         try:
             if game_is_running():
 
-                # 会議終了
                 if meeting_expired():
                     finish_meeting_process()
 
-                # 殺害予約
                 process_pending_kill()
 
-                # サボタージュ失敗
                 if sabotage_failed():
                     end_game(
                         "サボタージュの制限時間を超過しました。\n"
@@ -1706,12 +1809,10 @@ async def startup_event():
     logger.info("Among Gay 起動")
 
     try:
-        # リッチメニュー3種類を準備
         create_all_rich_menus()
 
         logger.info("リッチメニュー初期化完了")
 
-        # 登録済みユーザーにメニューを紐付け
         initialize_user_menus()
 
         logger.info("ユーザー別メニュー初期化完了")
@@ -1727,6 +1828,9 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     global timer_task
+    global pending_start_user_id
+
+    pending_start_user_id = None
 
     if timer_task:
         timer_task.cancel()
