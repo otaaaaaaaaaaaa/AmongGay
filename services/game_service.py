@@ -56,7 +56,7 @@ def assign_roles(participants, imposter_count=1):
         assigned_players.append({
             "userId": str(participant["userId"]),
             "displayName": participant.get(
-                "displayName",
+                "display_name",
                 "Unknown"
             ),
             "role": role,
