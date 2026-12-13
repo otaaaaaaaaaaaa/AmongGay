@@ -1,9 +1,10 @@
+
 import json
 import logging
 import random
 
 from config.supabase_client import supabase
-
+from services.player_service import get_player_by_user_id
 from services.game_state_service import (
     get_total_tasks,
     get_completed_tasks,
@@ -13,265 +14,213 @@ from services.game_state_service import (
 
 logger = logging.getLogger(__name__)
 
+TASKS_PER_PLAYER = 3
+
 
 def get_enabled_tasks():
     response = (
         supabase.table("tasks")
-        .select("name")
+        .select("id,name")
         .eq("enabled", True)
         .order("id")
         .execute()
     )
 
-    return [
-        row["name"]
-        for row in (response.data or [])
-        if row.get("name")
-    ]
+    return response.data or []
 
 
-def assign_tasks(count=3):
-    available_tasks = get_enabled_tasks()
+def assign_tasks(count=TASKS_PER_PLAYER):
+    available = get_enabled_tasks()
 
-    if not available_tasks:
+    if not available:
+        logger.warning("有効なタスクが登録されていません")
         return []
 
-    count = max(1, int(count))
-    count = min(count, len(available_tasks))
-
-    return random.sample(available_tasks, count)
-
-
-def encode_tasks(tasks):
-    return json.dumps(
-        {
-            "items": [
-                {
-                    "name": str(task),
-                    "completed": False,
-                }
-                for task in tasks
-            ]
-        },
-        ensure_ascii=False,
+    selected = random.sample(
+        available,
+        min(max(0, int(count)), len(available)),
     )
 
+    return [task["name"] for task in selected]
 
-def _decode_task_records(tasks):
-    if tasks is None:
-        return []
 
-    if isinstance(tasks, str):
+def encode_tasks(task_data):
+    """
+    タスク名のリスト、タスク辞書、JSON文字列を
+    Supabase JSONB用の辞書に統一する。
+    """
+    if isinstance(task_data, str):
         try:
-            tasks = json.loads(tasks)
-        except (json.JSONDecodeError, TypeError):
-            # 旧形式の文字列にも対応
-            tasks = [
-                item.strip()
-                for item in tasks.split("|")
-                if item.strip()
-            ]
+            task_data = json.loads(task_data)
+        except (TypeError, ValueError):
+            task_data = []
 
-    if isinstance(tasks, dict):
-        tasks = tasks.get("items", [])
+    if isinstance(task_data, dict):
+        raw_items = task_data.get("items", [])
+    elif isinstance(task_data, list):
+        raw_items = task_data
+    else:
+        raw_items = []
 
-    if not isinstance(tasks, list):
-        return []
+    items = []
 
-    result = []
-
-    for item in tasks:
+    for index, item in enumerate(raw_items, start=1):
         if isinstance(item, str):
-            result.append({
-                "name": item,
-                "completed": False,
-            })
-
+            name = item
+            completed = False
+            number = index
         elif isinstance(item, dict):
-            name = str(item.get("name") or "").strip()
+            name = item.get("name", "")
+            completed = bool(item.get("completed", False))
+            number = int(item.get("number", index))
+        else:
+            continue
 
-            if not name:
-                continue
+        if not name:
+            continue
 
-            result.append({
-                "name": name,
-                "completed": bool(item.get("completed", False)),
-            })
+        items.append({
+            "number": number,
+            "name": str(name),
+            "completed": completed,
+        })
 
-    return result
+    return {"items": items}
+
+
+def _decode_task_records(value):
+    return encode_tasks(value)["items"]
 
 
 def get_player_tasks(user_id):
-    response = (
-        supabase.table("players")
-        .select("tasks")
-        .eq("user_id", str(user_id))
-        .limit(1)
-        .execute()
-    )
+    player = get_player_by_user_id(user_id)
 
-    if not response.data:
+    if not player:
         return []
 
-    return _decode_task_records(
-        response.data[0].get("tasks")
-    )
+    return _decode_task_records(player.get("tasks"))
 
 
 def get_task_progress(user_id):
     tasks = get_player_tasks(user_id)
 
-    personal_completed = sum(
-        1 for task in tasks if task["completed"]
+    completed = sum(
+        1 for task in tasks
+        if task.get("completed")
     )
 
-    personal_total = len(tasks)
-
-    global_completed = get_completed_tasks()
-    global_total = get_total_tasks()
+    total = len(tasks)
 
     return {
-        "personal_completed": personal_completed,
-        "personal_total": personal_total,
-        "personal_remaining": max(
-            0,
-            personal_total - personal_completed,
-        ),
-        "global_completed": global_completed,
-        "global_total": global_total,
-        "global_remaining": max(
-            0,
-            global_total - global_completed,
-        ),
+        "completed": completed,
+        "total": total,
+        "remaining": total - completed,
     }
 
 
 def get_completed_task_numbers(user_id):
-    tasks = get_player_tasks(user_id)
-
     return [
-        index
-        for index, task in enumerate(tasks, 1)
-        if task["completed"]
+        task["number"]
+        for task in get_player_tasks(user_id)
+        if task.get("completed")
     ]
 
 
 def get_completed_count(user_id):
-    tasks = get_player_tasks(user_id)
-
-    return sum(
-        1 for task in tasks if task["completed"]
-    )
+    return get_task_progress(user_id)["completed"]
 
 
 def complete_task(user_id, task_number):
     """
-    タスクを完了扱いにする。
-
-    戻り値:
-      None  プレイヤーまたは番号が不正
-      False すでに完了済み
-      int   完了後の個人タスク数
-
-    アナルーのタスクだけが全体進捗に加算される。
+    指定番号のタスクを完了扱いにする。
+    成功時 True、失敗時 False。
     """
-    user_id = str(user_id)
+    player = get_player_by_user_id(user_id)
+
+    if not player:
+        return False
+
+    if player["alive"] != "TRUE":
+        return False
+
+    if player["role"] != "crew":
+        return False
 
     try:
         task_number = int(task_number)
     except (TypeError, ValueError):
-        return None
-
-    response = (
-        supabase.table("players")
-        .select("*")
-        .eq("user_id", user_id)
-        .limit(1)
-        .execute()
-    )
-
-    if not response.data:
-        return None
-
-    row = response.data[0]
-    tasks = _decode_task_records(row.get("tasks"))
-
-    if task_number < 1 or task_number > len(tasks):
-        return None
-
-    selected_task = tasks[task_number - 1]
-
-    if selected_task["completed"]:
         return False
 
-    selected_task["completed"] = True
+    tasks = get_player_tasks(user_id)
 
-    completed_count = sum(
-        1 for task in tasks if task["completed"]
+    target = next(
+        (
+            task for task in tasks
+            if task["number"] == task_number
+        ),
+        None,
     )
 
-    update_response = (
+    if not target or target.get("completed"):
+        return False
+
+    target["completed"] = True
+
+    new_task_data = {"items": tasks}
+
+    (
         supabase.table("players")
         .update({
-            "tasks": {"items": tasks},
-            "completed_tasks": completed_count,
+            "tasks": new_task_data,
+            "completed_tasks": sum(
+                1 for task in tasks
+                if task.get("completed")
+            ),
         })
-        .eq("user_id", user_id)
+        .eq("user_id", str(user_id))
         .execute()
     )
 
-    if not update_response.data:
-        logger.error(
-            "タスク更新に失敗しました: user_id=%s",
-            user_id,
-        )
-        return None
+    # クルーのタスクだけ全体進捗に加算する
+    current_completed = int(get_completed_tasks() or 0)
+    set_completed_tasks(current_completed + 1)
 
-    role = str(row.get("role") or "").lower()
-    display_name = str(row.get("display_name") or "プレイヤー")
-    task_name = selected_task["name"]
-
-    if role == "crew":
-        current_completed = get_completed_tasks()
-        set_completed_tasks(current_completed + 1)
-
-    try:
-        add_game_event(
-            f"{display_name} がタスク「{task_name}」を完了"
-        )
-    except Exception:
-        logger.exception("タスク履歴の記録に失敗しました。")
-
-    logger.info(
-        "タスク完了: user_id=%s task=%s",
-        user_id,
-        task_name,
+    add_game_event(
+        f"{player['displayName']} がタスクを完了しました。"
     )
 
-    return completed_count
+    return True
 
 
 def build_task_message(tasks):
-    records = _decode_task_records(tasks)
+    task_records = _decode_task_records(tasks)
 
-    if not records:
-        return "割り当てられたタスクはありません。"
+    if not task_records:
+        return "タスクはありません。"
 
     lines = ["【あなたのタスク】"]
 
-    for index, task in enumerate(records, 1):
-        mark = "✅" if task["completed"] else "⬜"
+    for task in task_records:
+        mark = "済" if task.get("completed") else "未"
         lines.append(
-            f"{index}. {mark} {task['name']}"
+            f"{task['number']}. {task['name']} [{mark}]"
         )
 
     completed = sum(
-        1 for task in records if task["completed"]
+        1 for task in task_records
+        if task.get("completed")
     )
 
     lines.append("")
     lines.append(
-        f"個人進捗: {completed} / {len(records)}"
+        f"個人進捗：{completed}/{len(task_records)}"
+    )
+
+    total = int(get_total_tasks() or 0)
+    global_completed = int(get_completed_tasks() or 0)
+
+    lines.append(
+        f"全体進捗：{global_completed}/{total}"
     )
 
     return "\n".join(lines)
