@@ -22,9 +22,9 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 IMAGE_PATHS = {
-    "common": PROJECT_ROOT / "IMG_6219.jpeg",
-    "crew": PROJECT_ROOT / "IMG_1305(1).jpeg",
-    "imposter": PROJECT_ROOT / "IMG_1304(1).jpeg",
+    "common": PROJECT_ROOT / "assets" / "common.jpeg",
+    "crew": PROJECT_ROOT / "assets" / "crew.jpeg",
+    "imposter": PROJECT_ROOT / "assets" / "imposter.jpeg",
 }
 
 MENU_WIDTH = 2500
