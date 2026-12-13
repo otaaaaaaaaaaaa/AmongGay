@@ -1,6 +1,6 @@
 import io
 import logging
-from pathlib import Path
+import os
 
 from PIL import Image
 
@@ -12,33 +12,26 @@ from config.line_client import (
 )
 
 from services.game_state_service import (
-    save_rich_menu_ids,
     get_rich_menu_ids,
+    save_rich_menu_ids,
 )
-
 
 logger = logging.getLogger(__name__)
 
 
 # =====================================
-# ファイル設定
+# 設定
 # =====================================
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-ASSETS_DIR = BASE_DIR / "assets"
-
-IMAGE_PATHS = {
-    "common": ASSETS_DIR / "common.jpeg",
-    "crew": ASSETS_DIR / "crew.jpeg",
-    "imposter": ASSETS_DIR / "imposter.jpeg",
+MENU_SIZE = {
+    "width": 2500,
+    "height": 1686,
 }
 
-IMAGE_WIDTH = 2500
-IMAGE_HEIGHT = 1686
-
-RICH_MENU_SIZE = {
-    "width": IMAGE_WIDTH,
-    "height": IMAGE_HEIGHT,
+MENU_FILES = {
+    "common": "assets/common.jpeg",
+    "crew": "assets/crew.jpeg",
+    "imposter": "assets/imposter.jpeg",
 }
 
 
@@ -46,388 +39,268 @@ RICH_MENU_SIZE = {
 # 画像処理
 # =====================================
 
-def prepare_image(image_path):
-    """
-    リッチメニュー画像をPNGに変換する。
-    """
-
-    image_path = Path(image_path)
-
-    if not image_path.exists():
+def _prepare_image(path):
+    if not os.path.exists(path):
         raise FileNotFoundError(
-            f"画像ファイルが見つかりません: {image_path}"
+            f"リッチメニュー画像がありません: {path}"
         )
 
-    with Image.open(image_path) as original:
+    with Image.open(path) as original:
         image = original.convert("RGB")
-
         image = image.resize(
-            (IMAGE_WIDTH, IMAGE_HEIGHT),
+            (
+                MENU_SIZE["width"],
+                MENU_SIZE["height"]
+            ),
             Image.Resampling.LANCZOS
         )
 
         output = io.BytesIO()
-
         image.save(
             output,
             format="PNG",
             optimize=True
         )
 
-        image_bytes = output.getvalue()
+        data = output.getvalue()
 
-    if len(image_bytes) > 1_000_000:
+    if len(data) > 1_000_000:
         raise ValueError(
-            "リッチメニュー画像が1MBを超えています。"
+            f"画像サイズが1MBを超えています: {path}"
         )
 
-    return image_bytes
+    return data
 
 
 # =====================================
-# アクション領域
+# エリア定義
 # =====================================
 
-def _area(
-    x,
-    y,
-    width,
-    height,
-    action,
-    label
-):
-    """
-    リッチメニューのタップ領域を作成する。
-    """
-
+def _area(x, y, width, height, action):
     return {
         "bounds": {
             "x": x,
             "y": y,
             "width": width,
-            "height": height,
+            "height": height
         },
         "action": {
             "type": "postback",
-            "data": f"action={action}",
-            "displayText": label,
-        },
+            "data": f"action={action}"
+        }
     }
 
 
-def _three_column_areas(actions):
+def _common_areas():
     """
-    3列×2段のリッチメニュー領域を作成する。
+    共通メニュー
+
+    上段:
+      状況 / 会議 / 投票
+
+    下段:
+      設定 / メニュー切り替え / メニュー切り替え
     """
 
-    column_width = IMAGE_WIDTH // 3
-    row_height = IMAGE_HEIGHT // 2
+    cell_w = 2500 // 3
+    top_h = 843
 
-    areas = []
+    return [
+        _area(
+            0, 0,
+            cell_w, top_h,
+            "status"
+        ),
+        _area(
+            cell_w, 0,
+            cell_w, top_h,
+            "meeting"
+        ),
+        _area(
+            cell_w * 2, 0,
+            2500 - cell_w * 2,
+            top_h,
+            "vote"
+        ),
+        _area(
+            0, top_h,
+            cell_w, 843,
+            "settings"
+        ),
+        _area(
+            cell_w, top_h,
+            cell_w, 843,
+            "role_menu"
+        ),
+        _area(
+            cell_w * 2, top_h,
+            2500 - cell_w * 2,
+            843,
+            "role_menu"
+        ),
+    ]
 
-    for index, (action, label) in enumerate(actions):
-        row = index // 3
-        column = index % 3
 
-        areas.append(
-            _area(
-                x=column * column_width,
-                y=row * row_height,
-                width=(
-                    column_width
-                    if column < 2
-                    else IMAGE_WIDTH - column_width * 2
-                ),
-                height=(
-                    row_height
-                    if row == 0
-                    else IMAGE_HEIGHT - row_height
-                ),
-                action=action,
-                label=label,
-            )
-        )
+def _crew_areas():
+    """
+    クルー専用メニュー
 
-    return areas
+    上段:
+      タスク / 対処完了 / タスク
+
+    下段:
+      メインメニューへ
+    """
+
+    cell_w = 2500 // 3
+    top_h = 843
+
+    return [
+        _area(
+            0, 0,
+            cell_w, top_h,
+            "task_list"
+        ),
+        _area(
+            cell_w, 0,
+            cell_w, top_h,
+            "resolve_sabotage"
+        ),
+        _area(
+            cell_w * 2, 0,
+            2500 - cell_w * 2,
+            top_h,
+            "task_list"
+        ),
+        _area(
+            0, top_h,
+            2500, 843,
+            "common_menu"
+        ),
+    ]
+
+
+def _imposter_areas():
+    """
+    インポスター専用メニュー
+
+    上段:
+      殺害 / サボタージュ / タスク
+
+    下段:
+      メインメニューへ
+    """
+
+    cell_w = 2500 // 3
+    top_h = 843
+
+    return [
+        _area(
+            0, 0,
+            cell_w, top_h,
+            "kill"
+        ),
+        _area(
+            cell_w, 0,
+            cell_w, top_h,
+            "sabotage"
+        ),
+        _area(
+            cell_w * 2, 0,
+            2500 - cell_w * 2,
+            top_h,
+            "task_list"
+        ),
+        _area(
+            0, top_h,
+            2500, 843,
+            "common_menu"
+        ),
+    ]
 
 
 # =====================================
 # リッチメニュー定義
 # =====================================
 
-def build_common_menu():
-    """
-    共通メニュー。
-
-    上段:
-        状況 / 会議 / 投票
-
-    下段:
-        設定 / メニュー切り替え / メニュー切り替え
-    """
-
-    areas = [
-        _area(
-            0,
-            0,
-            IMAGE_WIDTH // 3,
-            IMAGE_HEIGHT // 2,
-            "status",
-            "状況"
-        ),
-        _area(
-            IMAGE_WIDTH // 3,
-            0,
-            IMAGE_WIDTH // 3,
-            IMAGE_HEIGHT // 2,
-            "meeting",
-            "会議"
-        ),
-        _area(
-            IMAGE_WIDTH * 2 // 3,
-            0,
-            IMAGE_WIDTH - IMAGE_WIDTH * 2 // 3,
-            IMAGE_HEIGHT // 2,
-            "vote",
-            "投票"
-        ),
-        _area(
-            0,
-            IMAGE_HEIGHT // 2,
-            IMAGE_WIDTH // 3,
-            IMAGE_HEIGHT - IMAGE_HEIGHT // 2,
-            "settings",
-            "設定"
-        ),
-        _area(
-            IMAGE_WIDTH // 3,
-            IMAGE_HEIGHT // 2,
-            IMAGE_WIDTH // 3,
-            IMAGE_HEIGHT - IMAGE_HEIGHT // 2,
-            "role_menu",
-            "メニュー切り替え"
-        ),
-        _area(
-            IMAGE_WIDTH * 2 // 3,
-            IMAGE_HEIGHT // 2,
-            IMAGE_WIDTH - IMAGE_WIDTH * 2 // 3,
-            IMAGE_HEIGHT - IMAGE_HEIGHT // 2,
-            "role_menu",
-            "メニュー切り替え"
-        ),
-    ]
-
-    return _build_menu(
-        "Among Gay 共通メニュー",
-        areas
-    )
-
-
-def build_crew_menu():
-    """
-    クルー用メニュー。
-
-    上段:
-        タスク / 対処完了 / タスク
-
-    下段:
-        メインメニューへ
-    """
-
-    column_width = IMAGE_WIDTH // 3
-    row_height = IMAGE_HEIGHT // 2
-
-    areas = [
-        _area(
-            0,
-            0,
-            column_width,
-            row_height,
-            "task_list",
-            "タスク"
-        ),
-        _area(
-            column_width,
-            0,
-            column_width,
-            row_height,
-            "resolve_sabotage",
-            "対処完了"
-        ),
-        _area(
-            column_width * 2,
-            0,
-            IMAGE_WIDTH - column_width * 2,
-            row_height,
-            "task_list",
-            "タスク"
-        ),
-        _area(
-            0,
-            row_height,
-            IMAGE_WIDTH,
-            IMAGE_HEIGHT - row_height,
-            "common_menu",
-            "メインメニューへ"
-        ),
-    ]
-
-    return _build_menu(
-        "Among Gay アナルーメニュー",
-        areas
-    )
-
-
-def build_imposter_menu():
-    """
-    インポスター用メニュー。
-
-    上段:
-        殺害 / サボタージュ / タスク
-
-    下段:
-        メインメニューへ
-    """
-
-    column_width = IMAGE_WIDTH // 3
-    row_height = IMAGE_HEIGHT // 2
-
-    areas = [
-        _area(
-            0,
-            0,
-            column_width,
-            row_height,
-            "kill",
-            "殺害"
-        ),
-        _area(
-            column_width,
-            0,
-            column_width,
-            row_height,
-            "sabotage",
-            "サボタージュ"
-        ),
-        _area(
-            column_width * 2,
-            0,
-            IMAGE_WIDTH - column_width * 2,
-            row_height,
-            "task_list",
-            "タスク"
-        ),
-        _area(
-            0,
-            row_height,
-            IMAGE_WIDTH,
-            IMAGE_HEIGHT - row_height,
-            "common_menu",
-            "メインメニューへ"
-        ),
-    ]
-
-    return _build_menu(
-        "Among Gay チンポスターメニュー",
-        areas
-    )
-
-
 def _build_menu(name, areas):
-    """
-    LINEリッチメニューのデータを作成する。
-    """
-
     return {
-        "size": RICH_MENU_SIZE,
+        "size": MENU_SIZE,
         "selected": True,
         "name": name,
         "chatBarText": "メニュー",
-        "areas": areas,
+        "areas": areas
     }
 
 
+MENU_DEFINITIONS = {
+    "common": _build_menu(
+        "Among Gay メインメニュー",
+        _common_areas()
+    ),
+    "crew": _build_menu(
+        "Among Gay クルーメニュー",
+        _crew_areas()
+    ),
+    "imposter": _build_menu(
+        "Among Gay インポスターメニュー",
+        _imposter_areas()
+    ),
+}
+
+
 # =====================================
-# リッチメニュー作成
+# メニュー作成
 # =====================================
 
-def create_menu(menu_type, menu_data):
-    """
-    リッチメニューを作成して画像を登録する。
-    """
-
-    if menu_type not in IMAGE_PATHS:
+def create_menu(menu_type):
+    if menu_type not in MENU_DEFINITIONS:
         raise ValueError(
-            f"不明なメニュー種別: {menu_type}"
+            f"不明なメニュータイプ: {menu_type}"
         )
 
-    image_path = IMAGE_PATHS[menu_type]
+    definition = MENU_DEFINITIONS[menu_type]
+    image_path = MENU_FILES[menu_type]
 
-    image_bytes = prepare_image(
-        image_path
-    )
+    menu_id = create_rich_menu(definition)
 
-    rich_menu_id = create_rich_menu(
-        menu_data
-    )
+    if not menu_id:
+        raise RuntimeError(
+            f"{menu_type} のリッチメニュー作成に失敗しました"
+        )
+
+    image_data = _prepare_image(image_path)
 
     upload_rich_menu_image(
-        rich_menu_id,
-        image_bytes
+        menu_id,
+        image_data
     )
 
-    logger.info(
-        "%sメニューを作成しました: %s",
-        menu_type,
-        rich_menu_id
-    )
-
-    return rich_menu_id
+    return menu_id
 
 
 def create_all_rich_menus():
     """
-    3種類のリッチメニューを作成する。
+    未作成のメニューだけ作成する。
+    既存IDがある場合は再利用する。
     """
 
-    menu_ids = get_rich_menu_ids() or {}
+    menu_ids = get_rich_menu_ids()
 
-    definitions = {
-        "common": build_common_menu(),
-        "crew": build_crew_menu(),
-        "imposter": build_imposter_menu(),
-    }
-
-    for menu_type, menu_data in definitions.items():
-
-        existing_id = menu_ids.get(menu_type)
-
-        if existing_id:
-            logger.info(
-                "%sメニューは登録済みです: %s",
-                menu_type,
-                existing_id
-            )
+    for menu_type in MENU_DEFINITIONS:
+        if menu_ids.get(menu_type):
             continue
 
-        try:
-            rich_menu_id = create_menu(
-                menu_type,
-                menu_data
-            )
+        logger.info(
+            "リッチメニューを作成します: %s",
+            menu_type
+        )
 
-            menu_ids[menu_type] = rich_menu_id
+        menu_ids[menu_type] = create_menu(
+            menu_type
+        )
 
-            save_rich_menu_ids(
-                menu_ids
-            )
-
-        except Exception:
-            logger.exception(
-                "%sメニューの作成に失敗しました",
-                menu_type
-            )
-            raise
+    save_rich_menu_ids(menu_ids)
 
     return menu_ids
 
@@ -437,53 +310,32 @@ def create_all_rich_menus():
 # =====================================
 
 def get_menu_id(menu_type):
-    """
-    メニュー種別からリッチメニューIDを取得する。
-    """
+    menu_ids = get_rich_menu_ids()
 
-    menu_ids = get_rich_menu_ids() or {}
+    menu_id = menu_ids.get(menu_type)
 
-    return menu_ids.get(menu_type)
+    if not menu_id:
+        raise RuntimeError(
+            f"リッチメニューが未作成です: {menu_type}"
+        )
+
+    return menu_id
 
 
 # =====================================
-# ユーザーへの紐付け
+# ユーザーのメニュー切り替え
 # =====================================
 
 def switch_user_menu(user_id, menu_type):
-    """
-    ユーザーのリッチメニューを切り替える。
-    """
+    menu_id = get_menu_id(menu_type)
 
-    rich_menu_id = get_menu_id(menu_type)
-
-    if not rich_menu_id:
-        logger.error(
-            "リッチメニューIDがありません: %s",
-            menu_type
-        )
-        return False
-
-    try:
-        link_rich_menu(
-            str(user_id),
-            rich_menu_id
-        )
-
-        return True
-
-    except Exception:
-        logger.exception(
-            "リッチメニュー切り替えに失敗しました"
-        )
-        return False
+    return link_rich_menu(
+        str(user_id),
+        menu_id
+    )
 
 
 def switch_to_common(user_id):
-    """
-    共通メニューに切り替える。
-    """
-
     return switch_user_menu(
         user_id,
         "common"
@@ -491,10 +343,6 @@ def switch_to_common(user_id):
 
 
 def switch_to_role(user_id, role):
-    """
-    役職に応じたメニューに切り替える。
-    """
-
     if role == "crew":
         menu_type = "crew"
 
@@ -502,7 +350,9 @@ def switch_to_role(user_id, role):
         menu_type = "imposter"
 
     else:
-        return switch_to_common(user_id)
+        raise ValueError(
+            f"不明な役職です: {role}"
+        )
 
     return switch_user_menu(
         user_id,
@@ -511,19 +361,6 @@ def switch_to_role(user_id, role):
 
 
 def unlink_user_menu(user_id):
-    """
-    ユーザーのリッチメニュー紐付けを解除する。
-    """
-
-    try:
-        unlink_rich_menu(
-            str(user_id)
-        )
-
-        return True
-
-    except Exception:
-        logger.exception(
-            "リッチメニュー解除に失敗しました"
-        )
-        return False
+    return unlink_rich_menu(
+        str(user_id)
+    )
