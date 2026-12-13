@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+python-dotenv
+line-bot-sdk>=2.4,<3
+gspread
+oauth2client
+supabase>=2,<3
+Pillow
