@@ -47,7 +47,7 @@ def _to_iso(value):
 
 
 # =====================================
-# 基本的なゲーム状態
+# 基本状態
 # =====================================
 
 def get_value(key, default=None):
@@ -67,7 +67,7 @@ def get_value(key, default=None):
 
     except Exception:
         logger.exception(
-            "ゲーム状態の取得に失敗しました: %s",
+            "ゲーム状態取得エラー: %s",
             key
         )
         return default
@@ -77,11 +77,13 @@ def set_value(key, value):
     try:
         if isinstance(value, datetime):
             value = _to_iso(value)
+
         elif isinstance(value, (dict, list)):
             value = json.dumps(
                 value,
                 ensure_ascii=False
             )
+
         elif value is None:
             value = ""
 
@@ -102,7 +104,7 @@ def set_value(key, value):
 
     except Exception:
         logger.exception(
-            "ゲーム状態の保存に失敗しました: %s",
+            "ゲーム状態保存エラー: %s",
             key
         )
         return False
@@ -116,11 +118,12 @@ def delete_value(key):
             .eq("key", str(key))
             .execute()
         )
+
         return True
 
     except Exception:
         logger.exception(
-            "ゲーム状態の削除に失敗しました: %s",
+            "ゲーム状態削除エラー: %s",
             key
         )
         return False
@@ -140,7 +143,7 @@ DEFAULT_GAME_STATE = {
     "sabotageActive": "false",
     "sabotageText": "",
     "sabotageEndTime": "",
-    "pendingKill": "",
+    "pendingKillNotification": "",
     "richMenuIds": "{}",
 }
 
@@ -149,28 +152,20 @@ def reset_game_state():
     """
     ゲーム状態を初期化する。
 
-    groupId と Rich Menu ID は維持する。
+    グループIDとリッチメニューIDは保持する。
     """
 
-    preserved = {
-        "groupId": get_value("groupId", ""),
-        "richMenuIds": get_value(
-            "richMenuIds",
-            "{}"
-        )
-    }
+    group_id = get_value("groupId", "")
+    rich_menu_ids = get_value(
+        "richMenuIds",
+        "{}"
+    )
 
     for key, value in DEFAULT_GAME_STATE.items():
-        if key in preserved:
-            continue
-
         set_value(key, value)
 
-    set_value("groupId", preserved["groupId"])
-    set_value(
-        "richMenuIds",
-        preserved["richMenuIds"]
-    )
+    set_value("groupId", group_id)
+    set_value("richMenuIds", rich_menu_ids)
 
     return True
 
@@ -181,8 +176,10 @@ def reset_game_state():
 
 def get_total_tasks():
     try:
-        return int(get_value("totalTasks", "0"))
-    except (TypeError, ValueError):
+        return int(
+            get_value("totalTasks", "0")
+        )
+    except (ValueError, TypeError):
         return 0
 
 
@@ -191,7 +188,7 @@ def get_completed_tasks():
         return int(
             get_value("completedTasks", "0")
         )
-    except (TypeError, ValueError):
+    except (ValueError, TypeError):
         return 0
 
 
@@ -210,10 +207,6 @@ def set_completed_tasks(count):
 
 
 def increment_completed_tasks(amount=1):
-    """
-    全体のタスク完了数を増やす。
-    """
-
     current = get_completed_tasks()
     total = get_total_tasks()
 
@@ -233,10 +226,16 @@ def start_meeting(end_time):
     if is_meeting_active():
         return False
 
-    if not set_value("meetingEndTime", end_time):
+    if not set_value(
+        "meetingEndTime",
+        end_time
+    ):
         return False
 
-    if not set_value("meetingActive", "true"):
+    if not set_value(
+        "meetingActive",
+        "true"
+    ):
         set_value("meetingEndTime", "")
         return False
 
@@ -253,7 +252,10 @@ def stop_meeting():
 def is_meeting_active():
     return (
         str(
-            get_value("meetingActive", "false")
+            get_value(
+                "meetingActive",
+                "false"
+            )
         ).lower() == "true"
     )
 
@@ -275,9 +277,11 @@ def start_sabotage(text, end_time):
     set_value("sabotageText", text)
     set_value("sabotageEndTime", end_time)
 
-    if not set_value("sabotageActive", "true"):
-        set_value("sabotageText", "")
-        set_value("sabotageEndTime", "")
+    if not set_value(
+        "sabotageActive",
+        "true"
+    ):
+        stop_sabotage()
         return False
 
     return True
@@ -294,7 +298,10 @@ def stop_sabotage():
 def is_sabotage_active():
     return (
         str(
-            get_value("sabotageActive", "false")
+            get_value(
+                "sabotageActive",
+                "false"
+            )
         ).lower() == "true"
     )
 
@@ -306,14 +313,84 @@ def get_sabotage_end_time():
 
 
 # =====================================
+# 脱落予約
+# =====================================
+
+def schedule_kill_notification(
+    user_id,
+    display_name,
+    killer_id,
+    delay_minutes=5
+):
+    """
+    指定時間後に脱落通知を行う予約を保存する。
+    """
+
+    if get_pending_kill_notification():
+        return False
+
+    notify_at = (
+        now_jst()
+        + timedelta(minutes=delay_minutes)
+    )
+
+    data = {
+        "userId": str(user_id),
+        "displayName": str(display_name),
+        "killerId": str(killer_id),
+        "notifyAt": notify_at.isoformat()
+    }
+
+    return set_value(
+        "pendingKillNotification",
+        data
+    )
+
+
+def get_pending_kill_notification():
+    raw = get_value(
+        "pendingKillNotification",
+        ""
+    )
+
+    if not raw:
+        return None
+
+    if isinstance(raw, dict):
+        data = raw
+    else:
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+
+    if not isinstance(data, dict):
+        return None
+
+    notify_at = parse_jst(
+        data.get("notifyAt")
+    )
+
+    if not notify_at:
+        return None
+
+    data["notifyAt"] = notify_at
+
+    return data
+
+
+def clear_pending_kill_notification():
+    return set_value(
+        "pendingKillNotification",
+        ""
+    )
+
+
+# =====================================
 # イベント履歴
 # =====================================
 
 def add_game_event(event_type, message):
-    """
-    ゲーム中の出来事を履歴として保存する。
-    """
-
     try:
         result = (
             supabase.table("game_events")
@@ -329,7 +406,7 @@ def add_game_event(event_type, message):
 
     except Exception:
         logger.exception(
-            "ゲームイベントの保存に失敗しました"
+            "ゲームイベント保存エラー"
         )
         return False
 
@@ -351,7 +428,7 @@ def get_game_events(limit=3):
 
     except Exception:
         logger.exception(
-            "ゲームイベントの取得に失敗しました"
+            "ゲームイベント取得エラー"
         )
         return []
 
@@ -369,7 +446,7 @@ def clear_game_events():
 
     except Exception:
         logger.exception(
-            "ゲームイベントの初期化に失敗しました"
+            "ゲームイベント初期化エラー"
         )
         return False
 
@@ -388,15 +465,15 @@ def get_rich_menu_ids():
         return raw
 
     try:
-        result = json.loads(raw or "{}")
+        data = json.loads(raw or "{}")
 
-        if isinstance(result, dict):
-            return result
-
-        return {}
+        if isinstance(data, dict):
+            return data
 
     except (ValueError, TypeError):
-        return {}
+        pass
+
+    return {}
 
 
 def save_rich_menu_ids(menu_ids):
@@ -410,7 +487,7 @@ def save_rich_menu_ids(menu_ids):
 
 
 # =====================================
-# ゲーム状態の確認
+# ゲーム状態
 # =====================================
 
 def is_game_running():
@@ -421,8 +498,14 @@ def is_game_running():
 
 
 def set_game_running():
-    return set_value("status", "running")
+    return set_value(
+        "status",
+        "running"
+    )
 
 
 def set_game_waiting():
-    return set_value("status", "waiting")
+    return set_value(
+        "status",
+        "waiting"
+    )
