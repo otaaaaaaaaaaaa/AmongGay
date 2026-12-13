@@ -29,6 +29,7 @@ from services.user_service import (
     join_user,
     leave_user,
     get_lobby_users,
+    get_all_users,
 )
 
 from services.game_service import (
@@ -201,6 +202,79 @@ def get_player_name(user_id):
         return "不明なプレイヤー"
 
     return player.get("displayName", "不明なプレイヤー")
+
+
+# =====================================
+# ユーザー別リッチメニュー初期化
+# =====================================
+
+def initialize_user_menus():
+    """
+    登録済みユーザーにリッチメニューを紐付ける。
+
+    ゲーム中：
+        プレイヤーの役職に応じたメニュー
+
+    ゲーム中ではない場合：
+        共通メニュー
+    """
+
+    try:
+        if game_is_running():
+
+            players = get_players()
+
+            for player in players:
+                user_id = player.get("userId")
+                role = player.get("role")
+
+                if not user_id:
+                    continue
+
+                try:
+                    switch_to_role(user_id, role)
+
+                    logger.info(
+                        "役職別メニュー紐付け成功: %s / %s",
+                        user_id,
+                        role,
+                    )
+
+                except Exception:
+                    logger.exception(
+                        "役職別メニュー紐付け失敗: %s",
+                        user_id,
+                    )
+
+        else:
+
+            users = get_all_users()
+
+            for user in users:
+                user_id = (
+                    user.get("user_id")
+                    or user.get("userId")
+                )
+
+                if not user_id:
+                    continue
+
+                try:
+                    switch_to_common(user_id)
+
+                    logger.info(
+                        "共通メニュー紐付け成功: %s",
+                        user_id,
+                    )
+
+                except Exception:
+                    logger.exception(
+                        "共通メニュー紐付け失敗: %s",
+                        user_id,
+                    )
+
+    except Exception:
+        logger.exception("ユーザーメニュー初期化エラー")
 
 
 # =====================================
@@ -1509,6 +1583,20 @@ def on_follow(event):
             display_name,
         )
 
+        # 友だち追加時に共通メニューを紐付ける
+        try:
+            switch_to_common(user_id)
+
+            logger.info(
+                "友だち追加時のメニュー紐付け成功: %s",
+                user_id,
+            )
+
+        except Exception:
+            logger.exception(
+                "友だち追加時のメニュー紐付けエラー"
+            )
+
         push_text(
             user_id,
             "Among Gayへようこそ！\n\n"
@@ -1618,8 +1706,15 @@ async def startup_event():
     logger.info("Among Gay 起動")
 
     try:
+        # リッチメニュー3種類を準備
         create_all_rich_menus()
+
         logger.info("リッチメニュー初期化完了")
+
+        # 登録済みユーザーにメニューを紐付け
+        initialize_user_menus()
+
+        logger.info("ユーザー別メニュー初期化完了")
 
     except Exception:
         logger.exception("リッチメニュー初期化エラー")
