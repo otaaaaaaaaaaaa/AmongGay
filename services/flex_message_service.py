@@ -1,10 +1,16 @@
+from urllib.parse import urlencode
+
+
+# =====================================
+# 基本部品
+# =====================================
 
 def _text(
     value,
     size="sm",
     color="#333333",
     weight="regular",
-    wrap=True,
+    wrap=True
 ):
     return {
         "type": "text",
@@ -16,7 +22,11 @@ def _text(
     }
 
 
-def _button(label, data, style="secondary"):
+def _button(
+    label,
+    data,
+    style="secondary"
+):
     return {
         "type": "button",
         "style": style,
@@ -24,14 +34,17 @@ def _button(label, data, style="secondary"):
         "action": {
             "type": "postback",
             "label": str(label),
-            "data": data,
+            "data": str(data),
             "displayText": str(label),
         },
     }
 
 
-def _bubble(body, footer=None):
-    result = {
+def _bubble(
+    body,
+    footer=None
+):
+    bubble = {
         "type": "bubble",
         "body": {
             "type": "box",
@@ -42,441 +55,680 @@ def _bubble(body, footer=None):
     }
 
     if footer:
-        result["footer"] = {
+        bubble["footer"] = {
             "type": "box",
             "layout": "vertical",
             "spacing": "sm",
             "contents": footer,
         }
 
-    return result
+    return bubble
 
 
-def flex_message(contents):
+def flex_message(contents, alt_text="Among Gay"):
+    """
+    Flex Message送信用の形式に変換する。
+    """
+
     return {
         "type": "flex",
-        "altText": "Among Gay",
+        "altText": str(alt_text),
         "contents": contents,
     }
 
 
-def _separator():
-    return {
-        "type": "separator",
-        "margin": "md",
+def _postback_data(action, **kwargs):
+    data = {
+        "action": action,
     }
 
+    for key, value in kwargs.items():
+        if value is not None:
+            data[key] = str(value)
 
-# =========================================================
+    return urlencode(data)
+
+
+# =====================================
 # 状況
-# =========================================================
+# =====================================
 
 def build_status(
     players,
     events,
     voted_players,
-    task_progress,
+    task_progress
 ):
+    """
+    ゲーム状況を表示する。
+    """
+
     alive_players = [
-        p for p in players
-        if str(p.get("alive", "")).upper() == "TRUE"
+        player
+        for player in players
+        if player.get("alive") == "TRUE"
     ]
 
-    body = [
-        _text("📊 現在の状況", "xl", weight="bold"),
+    alive_names = [
+        player.get("displayName", "Unknown")
+        for player in alive_players
+    ]
+
+    voted_names = [
+        player.get("displayName", "Unknown")
+        for player in voted_players
+    ]
+
+    contents = [
         _text(
-            f"生存者: {len(alive_players)}人",
-            "md",
-            weight="bold",
+            "現在のゲーム状況",
+            size="xl",
+            weight="bold"
         ),
-        _separator(),
-        _text("🟢 生存者一覧", weight="bold"),
+        _text(
+            f"生存者：{len(alive_players)}人"
+        ),
+        {
+            "type": "separator",
+            "margin": "md",
+        },
+        _text(
+            "生存者一覧",
+            weight="bold"
+        ),
     ]
 
-    if alive_players:
-        names = [
-            p.get("displayName", "Unknown")
-            for p in alive_players
-        ]
-
-        body.append(
-            _text("、".join(names), wrap=True)
+    if alive_names:
+        contents.append(
+            _text(
+                "\n".join(
+                    f"・{name}"
+                    for name in alive_names
+                )
+            )
         )
     else:
-        body.append(_text("生存者はいません。"))
+        contents.append(
+            _text("生存者はいません。")
+        )
 
-    body.extend([
-        _separator(),
-        _text("🗳️ 投票状況", weight="bold"),
+    contents.extend([
+        {
+            "type": "separator",
+            "margin": "md",
+        },
+        _text(
+            "投票状況",
+            weight="bold"
+        ),
     ])
 
-    if voted_players:
-        voter_names = [
-            p.get("displayName", "Unknown")
-            for p in voted_players
-        ]
-
-        body.append(
+    if voted_names:
+        contents.append(
             _text(
-                f"投票済み: {len(voted_players)}人"
-            )
-        )
-        body.append(
-            _text("、".join(voter_names))
-        )
-    else:
-        body.append(_text("まだ投票はありません。"))
-
-    body.extend([
-        _separator(),
-        _text("📋 自分のタスク進捗", weight="bold"),
-    ])
-
-    if task_progress:
-        body.append(
-            _text(
-                f"{task_progress.get('completed', 0)} / "
-                f"{task_progress.get('total', 0)} 完了"
-            )
-        )
-        body.append(
-            _text(
-                f"残り {task_progress.get('remaining', 0)}個"
+                "\n".join(
+                    f"・{name}"
+                    for name in voted_names
+                )
             )
         )
     else:
-        body.append(_text("ゲーム参加者ではありません。"))
+        contents.append(
+            _text("まだ投票した人はいません。")
+        )
 
-    body.extend([
-        _separator(),
-        _text("🕘 直近のイベント", weight="bold"),
+    contents.extend([
+        {
+            "type": "separator",
+            "margin": "md",
+        },
+        _text(
+            "あなたのタスク進捗",
+            weight="bold"
+        ),
+        _text(
+            f"{task_progress.get('completed', 0)}"
+            f"/{task_progress.get('total', 0)}"
+            f" 完了"
+        ),
+        {
+            "type": "separator",
+            "margin": "md",
+        },
+        _text(
+            "最近のイベント",
+            weight="bold"
+        ),
     ])
 
     if events:
         for event in events[:3]:
-            if isinstance(event, dict):
-                message = event.get("message", "")
-                time_text = event.get("time", "")
+            message = event.get(
+                "message",
+                ""
+            )
 
-                if time_text:
-                    body.append(
-                        _text(
-                            f"{time_text}\n{message}",
-                            color="#666666",
-                        )
-                    )
-                else:
-                    body.append(_text(message))
-            else:
-                body.append(_text(str(event)))
+            contents.append(
+                _text(message)
+            )
     else:
-        body.append(_text("イベントはありません。"))
+        contents.append(
+            _text("まだイベントはありません。")
+        )
 
-    return flex_message(_bubble(body))
+    return flex_message(
+        _bubble(contents),
+        "ゲーム状況"
+    )
 
 
-# =========================================================
+# =====================================
 # タスク
-# =========================================================
+# =====================================
 
 def build_task_list(tasks):
-    body = [
-        _text("📋 タスク一覧", "xl", weight="bold"),
-        _text("完了したいタスクを選択してください。"),
+    """
+    タスク一覧を表示する。
+    """
+
+    contents = [
+        _text(
+            "あなたのタスク",
+            size="xl",
+            weight="bold"
+        ),
+        _text(
+            "完了したタスクを選択してください。"
+        ),
     ]
 
     footer = []
 
-    for index, task in enumerate(tasks, start=1):
-        if isinstance(task, dict):
-            name = task.get("name", f"タスク{index}")
-            completed = bool(task.get("completed", False))
-            number = task.get("number", index)
-        else:
-            name = str(task)
-            completed = False
-            number = index
+    if not tasks:
+        contents.append(
+            _text("タスクはありません。")
+        )
+
+    for task in tasks:
+        number = task.get("number")
+        name = task.get("name", "不明なタスク")
+        completed = task.get("completed", False)
 
         if completed:
-            body.append(
-                _text(
-                    f"✅ {number}. {name}",
-                    color="#888888",
-                )
-            )
+            status = "完了"
+            color = "#16A34A"
         else:
+            status = "未完了"
+            color = "#D97706"
+
             footer.append(
                 _button(
                     f"{number}. {name}",
-                    f"action=task_select&task_number={number}",
+                    _postback_data(
+                        "task_select",
+                        task_number=number
+                    )
                 )
             )
 
+        contents.append(
+            _text(
+                f"{number}. {name}  [{status}]",
+                color=color
+            )
+        )
+
     if not footer:
-        body.append(
+        footer.append(
             _text("すべてのタスクが完了しています。")
         )
 
     return flex_message(
-        _bubble(body, footer if footer else None)
+        _bubble(
+            contents,
+            footer
+        ),
+        "タスク一覧"
     )
 
 
-def build_task_confirmation(tasks, task_number):
-    selected = None
+def build_task_confirmation(
+    tasks,
+    task_number
+):
+    """
+    タスク完了確認画面を表示する。
+    """
 
-    for index, task in enumerate(tasks, start=1):
-        if isinstance(task, dict):
-            number = task.get("number", index)
-            name = task.get("name", f"タスク{number}")
-            completed = bool(task.get("completed", False))
-        else:
-            number = index
-            name = str(task)
-            completed = False
+    try:
+        task_number = int(task_number)
+    except (TypeError, ValueError):
+        return build_simple(
+            "エラー",
+            "タスク番号が不正です。"
+        )
 
-        if int(number) == int(task_number):
-            selected = {
-                "number": number,
-                "name": name,
-                "completed": completed,
-            }
+    target = None
+
+    for task in tasks:
+        if task.get("number") == task_number:
+            target = task
             break
 
-    if not selected:
-        return flex_message(
-            _bubble([
-                _text("タスクが見つかりません。"),
-            ])
+    if not target:
+        return build_simple(
+            "エラー",
+            "タスクが見つかりません。"
         )
 
-    if selected["completed"]:
-        return flex_message(
-            _bubble([
-                _text("このタスクはすでに完了しています。"),
-            ])
+    if target.get("completed"):
+        return build_simple(
+            "完了済み",
+            "このタスクはすでに完了しています。"
         )
 
-    body = [
-        _text("タスク完了確認", "xl", weight="bold"),
+    contents = [
         _text(
-            f"{selected['number']}. {selected['name']}",
-            "md",
+            "タスク完了確認",
+            size="xl",
+            weight="bold"
         ),
-        _text("このタスクを完了として登録しますか？"),
+        _text(
+            f"「{target.get('name', 'タスク')}」"
+        ),
+        _text(
+            "このタスクを完了しますか？"
+        ),
     ]
 
     footer = [
         _button(
             "完了する",
-            f"action=task_confirm&task_number={selected['number']}",
-            "primary",
+            _postback_data(
+                "task_confirm",
+                task_number=task_number
+            ),
+            "primary"
         ),
     ]
 
-    return flex_message(_bubble(body, footer))
+    return flex_message(
+        _bubble(
+            contents,
+            footer
+        ),
+        "タスク完了確認"
+    )
 
 
-# =========================================================
+# =====================================
 # プレイヤー選択
-# =========================================================
+# =====================================
 
-def build_player_selection(title, players, action):
-    body = [
-        _text(title, "xl", weight="bold"),
-        _text("対象のプレイヤーを選択してください。"),
+def build_player_selection(
+    title,
+    players,
+    action
+):
+    """
+    プレイヤー選択画面を表示する。
+    """
+
+    contents = [
+        _text(
+            title,
+            size="xl",
+            weight="bold"
+        ),
+        _text(
+            "対象のプレイヤーを選択してください。"
+        ),
     ]
 
     footer = []
 
-    for player in players:
-        user_id = str(player.get("userId", ""))
-        name = player.get("displayName", "Unknown")
+    if not players:
+        contents.append(
+            _text("選択できるプレイヤーがいません。")
+        )
 
-        if not user_id:
-            continue
+    for player in players:
+        user_id = player.get("userId")
+        display_name = player.get(
+            "displayName",
+            "Unknown"
+        )
 
         footer.append(
             _button(
-                name,
-                f"action={action}_select&target_id={user_id}",
+                display_name,
+                _postback_data(
+                    f"{action}_select",
+                    target_id=user_id
+                )
             )
         )
 
-    if not footer:
-        body.append(_text("選択できるプレイヤーがいません。"))
-
     return flex_message(
-        _bubble(body, footer if footer else None)
+        _bubble(
+            contents,
+            footer
+        ),
+        title
     )
 
 
-def build_action_confirmation(action, target_id, target_name):
-    if action == "kill":
-        title = "殺害確認"
-        description = (
-            f"{target_name}を対象にします。\n"
-            "このアクションを実行しますか？"
-        )
-        confirm_action = "kill_confirm"
+# =====================================
+# 操作確認
+# =====================================
 
-    elif action == "vote":
+def build_action_confirmation(
+    action,
+    target_id,
+    target_name
+):
+    """
+    投票・殺害の確認画面を表示する。
+    """
+
+    if action == "vote":
         title = "投票確認"
         description = (
-            f"{target_name}に投票します。\n"
-            "この内容で投票しますか？"
+            f"{target_name}に投票しますか？"
         )
         confirm_action = "vote_confirm"
 
-    else:
-        title = "確認"
-        description = "この操作を実行しますか？"
-        confirm_action = f"{action}_confirm"
+    elif action == "kill":
+        title = "操作確認"
+        description = (
+            f"{target_name}を対象にしますか？"
+        )
+        confirm_action = "kill_confirm"
 
-    body = [
-        _text(title, "xl", weight="bold"),
-        _text(description, "md"),
+    else:
+        return build_simple(
+            "エラー",
+            "不明な操作です。"
+        )
+
+    contents = [
+        _text(
+            title,
+            size="xl",
+            weight="bold"
+        ),
+        _text(description),
     ]
 
     footer = [
         _button(
-            "実行する",
-            f"action={confirm_action}&target_id={target_id}",
-            "primary",
+            "確定する",
+            _postback_data(
+                confirm_action,
+                target_id=target_id
+            ),
+            "primary"
         ),
     ]
 
-    return flex_message(_bubble(body, footer))
+    return flex_message(
+        _bubble(
+            contents,
+            footer
+        ),
+        title
+    )
 
 
-# =========================================================
+# =====================================
 # 設定
-# =========================================================
+# =====================================
 
 def build_settings():
-    body = [
-        _text("⚙️ 設定", "xl", weight="bold"),
-        _text("操作を選択してください。"),
+    """
+    設定メニューを表示する。
+    """
+
+    contents = [
+        _text(
+            "設定・メニュー",
+            size="xl",
+            weight="bold"
+        ),
+        _text(
+            "操作したい項目を選択してください。"
+        ),
     ]
 
     footer = [
-        _button("参加者一覧", "action=participants"),
-        _button("役職確認", "action=role"),
-        _button("ルール確認", "action=rules"),
-        _button("参加", "action=join", "primary"),
-        _button("離脱", "action=leave"),
-        _button("ゲーム開始", "action=start", "primary"),
-        _button("ゲーム終了", "action=end", "secondary"),
+        _button(
+            "参加者一覧",
+            _postback_data("participants")
+        ),
+        _button(
+            "役職確認",
+            _postback_data("role")
+        ),
+        _button(
+            "ルール確認",
+            _postback_data("rules")
+        ),
+        _button(
+            "参加",
+            _postback_data("join")
+        ),
+        _button(
+            "離脱",
+            _postback_data("leave")
+        ),
+        _button(
+            "ゲーム開始",
+            _postback_data("start"),
+            "primary"
+        ),
+        _button(
+            "ゲーム終了",
+            _postback_data("end"),
+            "secondary"
+        ),
     ]
 
-    return flex_message(_bubble(body, footer))
+    return flex_message(
+        _bubble(
+            contents,
+            footer
+        ),
+        "設定"
+    )
 
+
+# =====================================
+# 参加者一覧
+# =====================================
 
 def build_participants(players):
-    body = [
-        _text("👥 参加者一覧", "xl", weight="bold"),
+    """
+    ロビー参加者一覧を表示する。
+    """
+
+    contents = [
+        _text(
+            "参加者一覧",
+            size="xl",
+            weight="bold"
+        ),
     ]
 
     if not players:
-        body.append(_text("参加者はいません。"))
+        contents.append(
+            _text("参加者はいません。")
+        )
+
     else:
-        for player in players:
-            if isinstance(player, dict):
-                name = player.get(
-                    "displayName",
-                    player.get("display_name", "Unknown"),
+        for index, player in enumerate(players, start=1):
+            contents.append(
+                _text(
+                    f"{index}. "
+                    f"{player.get('displayName', 'Unknown')}"
                 )
-            else:
-                name = str(player)
+            )
 
-            body.append(_text(f"・{name}"))
+    return flex_message(
+        _bubble(contents),
+        "参加者一覧"
+    )
 
-    return flex_message(_bubble(body))
 
-
-# =========================================================
+# =====================================
 # 役職
-# =========================================================
+# =====================================
 
 def build_role(player, allies=None):
-    role = player.get("role", "crew")
+    """
+    自分の役職を表示する。
+    """
 
-    if role == "imposter":
-        body = [
-            _text("🔴 あなたの役職", "md"),
-            _text("インポスター", "xxl", color="#D93025", weight="bold"),
-            _separator(),
-            _text("仲間のインポスター", weight="bold"),
-        ]
+    role = player.get("role")
 
-        allies = allies or []
-
-        if allies:
-            for ally in allies:
-                body.append(
-                    _text(ally.get("displayName", "Unknown"))
-                )
-        else:
-            body.append(_text("あなたのみです。"))
-
-    else:
-        body = [
-            _text("🟢 あなたの役職", "md"),
-            _text("クルー", "xxl", color="#188038", weight="bold"),
-        ]
-
-    return flex_message(_bubble(body))
-
-
-# =========================================================
-# ルール
-# =========================================================
-
-def build_rules():
-    body = [
-        _text("📖 ゲームルール", "xl", weight="bold"),
+    contents = [
         _text(
-            "【クルーの勝利条件】\n"
-            "・すべてのインポスターを追放する\n"
-            "・全員のタスクを完了する",
-            wrap=True,
-        ),
-        _separator(),
-        _text(
-            "【インポスターの勝利条件】\n"
-            "・生存インポスター数が生存クルー数以上になる\n"
-            "・サボタージュが2時間以内に解決されない",
-            wrap=True,
-        ),
-        _separator(),
-        _text(
-            "【会議・投票】\n"
-            "会議開始後、5分間投票できます。\n"
-            "最多票のプレイヤーが追放されます。",
-            wrap=True,
-        ),
-        _separator(),
-        _text(
-            "【タスク】\n"
-            "クルーは割り当てられたタスクを完了できます。",
-            wrap=True,
-        ),
-        _separator(),
-        _text(
-            "【サボタージュ】\n"
-            "インポスターが発生させます。\n"
-            "クルーは2時間以内に対処してください。",
-            wrap=True,
+            "あなたの役職",
+            size="xl",
+            weight="bold"
         ),
     ]
 
-    return flex_message(_bubble(body))
+    if role == "imposter":
+        contents.append(
+            _text(
+                "チンポスター",
+                size="xxl",
+                color="#DC2626",
+                weight="bold"
+            )
+        )
 
+        contents.append(
+            _text(
+                "他のプレイヤーに正体を知られないように行動してください。"
+            )
+        )
+
+        if allies:
+            contents.append(
+                _text(
+                    "仲間のインポスター",
+                    weight="bold"
+                )
+            )
+
+            for ally in allies:
+                contents.append(
+                    _text(
+                        f"・{ally.get('displayName', 'Unknown')}"
+                    )
+                )
+
+        else:
+            contents.append(
+                _text("あなたは単独のインポスターです。")
+            )
+
+    elif role == "crew":
+        contents.append(
+            _text(
+                "アナルー",
+                size="xxl",
+                color="#2563EB",
+                weight="bold"
+            )
+        )
+
+        contents.append(
+            _text(
+                "タスクを進めながら、インポスターを見つけてください。"
+            )
+        )
+
+    else:
+        contents.append(
+            _text("役職を確認できません。")
+        )
+
+    return flex_message(
+        _bubble(contents),
+        "役職確認"
+    )
+
+
+# =====================================
+# ルール
+# =====================================
+
+def build_rules():
+    """
+    ゲームルールを表示する。
+    """
+
+    contents = [
+        _text(
+            "ゲームルール",
+            size="xl",
+            weight="bold"
+        ),
+        _text(
+            "【アナルー】"
+            "\n・タスクを完了させる"
+            "\n・インポスターを見つけて投票する"
+            "\n・インポスターを全員追放するか、全タスクを完了すると勝利"
+        ),
+        {
+            "type": "separator",
+            "margin": "md",
+        },
+        _text(
+            "【チンポスター】"
+            "\n・正体を隠して行動する"
+            "\n・サボタージュを利用する"
+            "\n・インポスターの人数がクルー以上になると勝利"
+        ),
+        {
+            "type": "separator",
+            "margin": "md",
+        },
+        _text(
+            "【会議・投票】"
+            "\n・会議中に投票する"
+            "\n・最多得票者が追放される"
+            "\n・同数の場合は追放されない"
+        ),
+    ]
+
+    return flex_message(
+        _bubble(contents),
+        "ゲームルール"
+    )
+
+
+# =====================================
+# 汎用メッセージ
+# =====================================
 
 def build_simple(title, message):
+    """
+    汎用メッセージをFlex Messageにする。
+    """
+
+    contents = [
+        _text(
+            title,
+            size="xl",
+            weight="bold"
+        ),
+        _text(message),
+    ]
+
     return flex_message(
-        _bubble([
-            _text(title, "xl", weight="bold"),
-            _text(message, wrap=True),
-        ])
+        _bubble(contents),
+        title
     )
