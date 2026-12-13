@@ -1,3 +1,4 @@
+
 import os
 import logging
 
@@ -53,13 +54,7 @@ if not ADMIN_ID:
 # ゲーム設定
 # =====================================
 
-try:
-    IMPOSTER_COUNT = max(
-        1,
-        int(_get_env("IMPOSTER_COUNT", default="1")),
-    )
-except (TypeError, ValueError):
-    IMPOSTER_COUNT = 3
+IMPOSTER_COUNT = 3
 
 
 # =====================================
