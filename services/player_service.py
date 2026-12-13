@@ -1,3 +1,4 @@
+
 import json
 import logging
 
@@ -6,41 +7,48 @@ from config.supabase_client import supabase
 logger = logging.getLogger(__name__)
 
 
-def _convert_player(row):
-    tasks = row.get("tasks")
+def _decode_tasks(value):
+    if isinstance(value, dict):
+        return value
 
-    if tasks is None:
-        tasks = {"items": []}
+    if isinstance(value, list):
+        return {"items": value}
 
-    if isinstance(tasks, str):
+    if isinstance(value, str):
         try:
-            tasks = json.loads(tasks)
-        except (json.JSONDecodeError, TypeError):
-            tasks = {"items": []}
+            decoded = json.loads(value)
+            if isinstance(decoded, dict):
+                return decoded
+            if isinstance(decoded, list):
+                return {"items": decoded}
+        except (TypeError, ValueError):
+            pass
+
+    return {"items": []}
+
+
+def _convert_player(row):
+    tasks = _decode_tasks(row.get("tasks"))
 
     return {
-        "userId": str(row.get("user_id") or ""),
-        "displayName": str(row.get("display_name") or ""),
-        "role": str(row.get("role") or ""),
-        "alive": "TRUE" if row.get("alive") else "FALSE",
+        "userId": row.get("user_id"),
+        "displayName": row.get("display_name", "Unknown"),
+        "role": row.get("role", ""),
+        "alive": "TRUE" if row.get("alive", True) else "FALSE",
         "tasks": json.dumps(tasks, ensure_ascii=False),
         "completedTasks": int(row.get("completed_tasks") or 0),
         "vote": row.get("vote"),
     }
 
 
-def _get_player_rows():
+def get_players():
     response = (
         supabase.table("players")
         .select("*")
         .order("created_at")
         .execute()
     )
-    return response.data or []
-
-
-def get_players():
-    return [_convert_player(row) for row in _get_player_rows()]
+    return [_convert_player(row) for row in (response.data or [])]
 
 
 def get_alive_players():
@@ -54,13 +62,14 @@ def get_alive_players():
     return [_convert_player(row) for row in (response.data or [])]
 
 
-def get_player_by_name(display_name):
-    display_name = str(display_name).strip()
+def get_player_by_user_id(user_id):
+    if not user_id:
+        return None
 
     response = (
         supabase.table("players")
         .select("*")
-        .eq("display_name", display_name)
+        .eq("user_id", str(user_id))
         .limit(1)
         .execute()
     )
@@ -71,13 +80,15 @@ def get_player_by_name(display_name):
     return _convert_player(response.data[0])
 
 
-def get_player_by_user_id(user_id):
-    user_id = str(user_id)
+def get_player_by_name(display_name):
+    """互換用。新しい処理ではユーザーIDを使うこと。"""
+    if not display_name:
+        return None
 
     response = (
         supabase.table("players")
         .select("*")
-        .eq("user_id", user_id)
+        .eq("display_name", display_name)
         .limit(1)
         .execute()
     )
@@ -94,213 +105,209 @@ def is_player_alive(user_id):
 
 
 def clear_players():
-    supabase.table("players").delete().neq("user_id", "").execute()
-    logger.info("プレイヤー情報を全削除しました")
+    response = (
+        supabase.table("players")
+        .delete()
+        .neq("user_id", "")
+        .execute()
+    )
+    return response.data or []
 
 
 def add_player(user_id, display_name, role, tasks=None):
-    user_id = str(user_id)
+    if not user_id:
+        raise ValueError("user_id が指定されていません")
 
-    if tasks is None:
-        tasks_data = {"items": []}
-
-    elif isinstance(tasks, str):
-        try:
-            tasks_data = json.loads(tasks)
-        except (json.JSONDecodeError, TypeError):
-            tasks_data = {"items": []}
-
-    elif isinstance(tasks, dict):
-        tasks_data = tasks
-
-    else:
-        tasks_data = {"items": []}
-
-    data = {
-        "user_id": user_id,
-        "display_name": str(display_name),
-        "role": str(role),
-        "alive": True,
-        "tasks": tasks_data,
-        "completed_tasks": 0,
-        "vote": None,
-    }
-
-    response = supabase.table("players").insert(data).execute()
-
-    logger.info(
-        "プレイヤー追加: %s (%s)",
-        display_name,
-        user_id,
-    )
-
-    return response.data[0] if response.data else None
-
-
-def kill_player_by_user_id(user_id):
-    user_id = str(user_id)
+    task_data = _decode_tasks(tasks)
 
     response = (
         supabase.table("players")
-        .update({"alive": False})
-        .eq("user_id", user_id)
-        .eq("alive", True)
+        .upsert(
+            {
+                "user_id": str(user_id),
+                "display_name": display_name or "Unknown",
+                "role": role or "",
+                "alive": True,
+                "tasks": task_data,
+                "completed_tasks": 0,
+                "vote": None,
+            },
+            on_conflict="user_id",
+        )
         .execute()
     )
 
     if not response.data:
+        return get_player_by_user_id(user_id)
+
+    return _convert_player(response.data[0])
+
+
+def kill_player_by_user_id(user_id):
+    if not user_id:
         return False
 
-    logger.info("プレイヤー死亡: user_id=%s", user_id)
+    player = get_player_by_user_id(user_id)
+    if not player or player["alive"] != "TRUE":
+        return False
+
+    (
+        supabase.table("players")
+        .update({"alive": False})
+        .eq("user_id", str(user_id))
+        .execute()
+    )
+
     return True
 
 
 def kill_player(display_name):
-    """
-    旧コードとの互換用。
-    新しい処理では kill_player_by_user_id() を使用する。
-    """
-    display_name = str(display_name).strip()
+    """旧コードとの互換用。新規処理では kill_player_by_user_id を使う。"""
+    player = get_player_by_name(display_name)
+    if not player:
+        return False
 
-    response = (
+    return kill_player_by_user_id(player["userId"])
+
+
+def set_vote(voter_user_id, target_user_id):
+    voter = get_player_by_user_id(voter_user_id)
+    target = get_player_by_user_id(target_user_id)
+
+    if not voter or not target:
+        return False
+
+    if voter["alive"] != "TRUE" or target["alive"] != "TRUE":
+        return False
+
+    if str(voter_user_id) == str(target_user_id):
+        return False
+
+    (
         supabase.table("players")
-        .update({"alive": False})
-        .eq("display_name", display_name)
-        .eq("alive", True)
+        .update({"vote": str(target_user_id)})
+        .eq("user_id", str(voter_user_id))
         .execute()
     )
 
-    if not response.data:
-        return False
-
-    logger.info("プレイヤー死亡（旧方式）: %s", display_name)
     return True
 
 
-def set_vote(user_id, target_user_id):
-    user_id = str(user_id)
-    target_user_id = str(target_user_id)
-
-    voter = get_player_by_user_id(user_id)
-
-    if not voter or voter["alive"] != "TRUE":
-        return False
-
-    target = get_player_by_user_id(target_user_id)
-
-    if not target or target["alive"] != "TRUE":
-        return False
-
-    if user_id == target_user_id:
-        return False
-
-    response = (
+def clear_votes():
+    (
         supabase.table("players")
-        .update({"vote": target_user_id})
-        .eq("user_id", user_id)
-        .eq("alive", True)
+        .update({"vote": None})
+        .neq("user_id", "")
         .execute()
     )
 
-    return bool(response.data)
-
-
-def clear_votes():
-    supabase.table("players").update(
-        {"vote": None}
-    ).neq("user_id", "").execute()
-
-    logger.info("投票情報をリセットしました")
-
 
 def get_voted_players():
-    """
-    投票済みプレイヤーだけを返す。
-    投票先の情報は表示側に渡さない。
-    """
     players = get_players()
 
     return [
         {
             "userId": player["userId"],
             "displayName": player["displayName"],
+            "targetUserId": player["vote"],
         }
         for player in players
-        if player.get("vote")
+        if player["alive"] == "TRUE" and player["vote"]
     ]
 
 
 def get_vote_result():
     """
-    生存者の投票だけを集計する。
+    生存者の投票を集計する。
     戻り値:
-      None       有効票なし
-      "__SKIP__" 同数
-      user_id    追放対象
+      {
+        "target_user_id": 投票先ID,
+        "votes": 得票数,
+        "is_tie": 同数票かどうか
+      }
     """
-    players = get_alive_players()
-
-    votes = [
-        str(player["vote"])
+    players = get_players()
+    alive_ids = {
+        str(player["userId"])
         for player in players
-        if player.get("vote")
-    ]
-
-    if not votes:
-        return None
+        if player["alive"] == "TRUE"
+    }
 
     counts = {}
 
-    for target_user_id in votes:
-        counts[target_user_id] = counts.get(target_user_id, 0) + 1
+    for player in players:
+        if player["alive"] != "TRUE":
+            continue
 
-    max_votes = max(counts.values())
+        target_id = player.get("vote")
+        if not target_id or str(target_id) not in alive_ids:
+            continue
 
+        target_id = str(target_id)
+        counts[target_id] = counts.get(target_id, 0) + 1
+
+    if not counts:
+        return {
+            "target_user_id": None,
+            "votes": 0,
+            "is_tie": False,
+        }
+
+    highest = max(counts.values())
     winners = [
         user_id
         for user_id, count in counts.items()
-        if count == max_votes
+        if count == highest
     ]
 
     if len(winners) != 1:
-        return "__SKIP__"
+        return {
+            "target_user_id": None,
+            "votes": highest,
+            "is_tie": True,
+        }
 
-    return winners[0]
+    return {
+        "target_user_id": winners[0],
+        "votes": highest,
+        "is_tie": False,
+    }
 
 
 def get_alive_imposters():
-    response = (
-        supabase.table("players")
-        .select("*")
-        .eq("alive", True)
-        .eq("role", "imposter")
-        .execute()
-    )
-
     return [
-        _convert_player(row)
-        for row in (response.data or [])
+        player for player in get_alive_players()
+        if player["role"] == "imposter"
     ]
 
 
 def get_alive_crews():
-    response = (
-        supabase.table("players")
-        .select("*")
-        .eq("alive", True)
-        .eq("role", "crew")
-        .execute()
-    )
-
     return [
-        _convert_player(row)
-        for row in (response.data or [])
+        player for player in get_alive_players()
+        if player["role"] == "crew"
     ]
 
 
 def get_role_text(user_id):
     player = get_player_by_user_id(user_id)
-    return player.get("role") if player else None
+
+    if not player:
+        return "役職情報が見つかりません。"
+
+    if player["role"] == "imposter":
+        allies = [
+            other["displayName"]
+            for other in get_players()
+            if other["role"] == "imposter"
+            and other["userId"] != str(user_id)
+        ]
+
+        if allies:
+            return "あなたの役職：チンポスター\n仲間：" + "、".join(allies)
+
+        return "あなたの役職：チンポスター"
+
+    return "あなたの役職：アナルー"
 
 
 def build_alive_list():
@@ -309,11 +316,7 @@ def build_alive_list():
     if not players:
         return "生存者はいません。"
 
-    lines = ["【生存者一覧】"]
-
-    for index, player in enumerate(players, 1):
-        lines.append(
-            f"{index}. {player['displayName']}"
-        )
-
-    return "\n".join(lines)
+    return "【生存者一覧】\n" + "\n".join(
+        f"・{player['displayName']}"
+        for player in players
+    )
