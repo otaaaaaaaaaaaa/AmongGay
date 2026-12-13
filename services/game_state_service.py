@@ -263,7 +263,7 @@ def increment_completed_tasks():
 # ゲームイベント履歴
 # =====================================
 
-def get_game_events():
+def get_game_events(limit=None):
     """
     イベント履歴を新しい順に取得する。
     """
@@ -279,8 +279,18 @@ def get_game_events():
     if not isinstance(events, list):
         return []
 
+    if limit is not None:
+        events = events[:max(0, int(limit))]
+
     return events
 
+
+def clear_game_events():
+    """
+    イベント履歴を初期化する。
+    """
+
+    return set_value("gameEvents", "[]")
 
 def add_game_event(message):
     """
