@@ -1,51 +1,35 @@
 
-import argparse
 import logging
 import sys
 from pathlib import Path
 
-# プロジェクトのルートをPythonの検索パスに追加
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from services.rich_menu_service import (
-    create_all_rich_menus,
-)
+from services.rich_menu_service import create_all_rich_menus
+
 
 logging.basicConfig(
     level=logging.INFO,
-    format=(
-        "%(asctime)s "
-        "%(levelname)s "
-        "%(name)s: "
-        "%(message)s"
-    )
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Among Gay のリッチメニューを作成"
-    )
+    print("リッチメニューを3種類作成します。")
+    print("LINE側に新しいメニューが登録されます。")
 
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="既存のメニューを作り直す"
-    )
+    try:
+        result = create_all_rich_menus()
+    except Exception:
+        logging.exception("リッチメニュー作成に失敗しました。")
+        raise
 
-    args = parser.parse_args()
+    print("\n作成完了")
+    for menu_type, rich_menu_id in result.items():
+        print(f"{menu_type}: {rich_menu_id}")
 
-    result = create_all_rich_menus(
-        force=args.force
-    )
-
-    print("")
-    print("リッチメニュー作成完了")
-    print("")
-
-    for name, rich_menu_id in result.items():
-        print(f"{name}: {rich_menu_id}")
+    print("\n取得したIDはSupabaseのgame_stateに保存されました。")
 
 
 if __name__ == "__main__":
