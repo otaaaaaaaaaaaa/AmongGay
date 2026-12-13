@@ -12,8 +12,8 @@ def assign_roles(participants, imposter_count=1):
     戻り値:
         [
             {
-                "userId": "...",
-                "displayName": "...",
+                "user_id": "...",
+                "display_name": "...",
                 "role": "crew" または "imposter"
             }
         ]
@@ -54,7 +54,7 @@ def assign_roles(participants, imposter_count=1):
         )
 
         assigned_players.append({
-            "userId": str(participant["userId"]),
+            "userId": str(participant["user_id"]),
             "displayName": participant.get(
                 "display_name",
                 "Unknown"
