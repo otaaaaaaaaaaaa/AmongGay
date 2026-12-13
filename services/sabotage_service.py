@@ -1,4 +1,3 @@
-import logging
 from datetime import timedelta
 
 from services.game_state_service import (
@@ -11,84 +10,125 @@ from services.game_state_service import (
     add_game_event,
 )
 
-logger = logging.getLogger(__name__)
 
+# サボタージュ入力待ちのユーザー
 waiting_users = set()
 
 
+# サボタージュの制限時間
+SABOTAGE_DURATION_HOURS = 2
+
+
 def begin_sabotage_input(user_id):
+    """
+    サボタージュの文章入力を開始する。
+    """
+
     waiting_users.add(str(user_id))
 
 
 def waiting_for_text(user_id):
+    """
+    ユーザーがサボタージュ入力待ちか確認する。
+    """
+
     return str(user_id) in waiting_users
 
 
 def finish_input(user_id):
-    waiting_users.discard(str(user_id))
+    """
+    入力待ち状態を解除する。
+    """
+
+    user_id = str(user_id)
+
+    if user_id in waiting_users:
+        waiting_users.remove(user_id)
 
 
 def clear_waiting_users():
+    """
+    すべての入力待ち状態を解除する。
+    """
+
     waiting_users.clear()
 
 
 def activate_sabotage(sabotage_text):
+    """
+    サボタージュを発動する。
+    """
+
     if is_sabotage_active():
         return None
 
-    sabotage_text = str(sabotage_text).strip()
+    sabotage_text = str(
+        sabotage_text or ""
+    ).strip()
 
     if not sabotage_text:
         return None
 
-    deadline = now_jst() + timedelta(hours=2)
-
-    start_sabotage(sabotage_text, deadline)
-
-    try:
-        add_game_event(
-            f"サボタージュ発生: {sabotage_text}"
+    end_time = (
+        now_jst()
+        + timedelta(
+            hours=SABOTAGE_DURATION_HOURS
         )
-    except Exception:
-        logger.exception("サボタージュ履歴の記録に失敗しました。")
+    )
 
-    logger.info("サボタージュ開始: %s", sabotage_text)
+    start_sabotage(
+        sabotage_text,
+        end_time
+    )
 
-    return deadline
+    add_game_event(
+        f"サボタージュ発生：{sabotage_text}"
+    )
+
+    return end_time
 
 
 def resolve_sabotage():
+    """
+    サボタージュを解除する。
+    """
+
     if not is_sabotage_active():
         return False
 
-    sabotage_text = get_value("sabotageText")
+    sabotage_text = get_value(
+        "sabotageText"
+    )
 
     stop_sabotage()
 
-    try:
-        add_game_event(
-            f"サボタージュ解決: {sabotage_text or '内容不明'}"
-        )
-    except Exception:
-        logger.exception("サボタージュ解決履歴の記録に失敗しました。")
-
-    logger.info("サボタージュ解除")
+    add_game_event(
+        f"サボタージュが解除されました：{sabotage_text or '内容不明'}"
+    )
 
     return True
 
 
 def sabotage_failed():
+    """
+    サボタージュの制限時間が切れたか確認する。
+    """
+
     if not is_sabotage_active():
         return False
 
-    deadline = get_value("sabotageEndTime")
+    end_time_value = get_value(
+        "sabotageEndTime"
+    )
 
-    if not deadline:
+    if not end_time_value:
         return False
 
-    deadline = parse_jst(deadline)
+    end_time = parse_jst(
+        end_time_value
+    )
 
-    if deadline is None:
+    if not end_time:
         return False
 
-    return now_jst() >= deadline
+    return now_jst() >= end_time
