@@ -1,4 +1,4 @@
-import logging
+
 from datetime import timedelta
 
 from services.game_state_service import (
@@ -8,71 +8,56 @@ from services.game_state_service import (
     is_meeting_active,
     now_jst,
     parse_jst,
-    add_game_event,
 )
 
 from services.player_service import (
     set_vote,
     clear_votes,
     get_vote_result,
-    kill_player_by_user_id,
-    get_player_by_user_id,
+    kill_player,
+    get_role_text,
+    get_player_by_name,
 )
-
-logger = logging.getLogger(__name__)
 
 
 def begin_meeting():
+    """
+    5分間の会議を開始する。
+    """
     if is_meeting_active():
-        return None
+        raise RuntimeError("すでに会議中です。")
 
     end_time = now_jst() + timedelta(minutes=5)
 
     clear_votes()
-    start_meeting(end_time)
-
-    try:
-        add_game_event("緊急会議が開始されました")
-    except Exception:
-        logger.exception("会議開始履歴の記録に失敗しました。")
-
-    logger.info("会議を開始しました")
+    start_meeting(end_time.isoformat())
 
     return end_time
 
 
 def register_vote(user_id, target_user_id):
+    """
+    投票者IDと投票先IDを保存する。
+    """
     if not is_meeting_active():
-        return False
+        raise RuntimeError("現在会議中ではありません。")
 
-    user_id = str(user_id)
-    target_user_id = str(target_user_id)
+    if not user_id or not target_user_id:
+        raise ValueError("投票者または投票先が不正です。")
 
-    voter = get_player_by_user_id(user_id)
-    target = get_player_by_user_id(target_user_id)
+    if str(user_id) == str(target_user_id):
+        raise ValueError("自分自身には投票できません。")
 
-    if not voter or voter["alive"] != "TRUE":
-        return False
-
-    if not target or target["alive"] != "TRUE":
-        return False
-
-    if user_id == target_user_id:
-        return False
-
-    result = set_vote(user_id, target_user_id)
-
-    if result:
-        logger.info(
-            "投票登録: voter=%s target=%s",
-            user_id,
-            target_user_id,
-        )
-
-    return result
+    set_vote(
+        str(user_id),
+        str(target_user_id),
+    )
 
 
 def meeting_expired():
+    """
+    会議の制限時間を過ぎたか確認する。
+    """
     if not is_meeting_active():
         return False
 
@@ -81,109 +66,75 @@ def meeting_expired():
     if not end_time:
         return False
 
-    deadline = parse_jst(end_time)
-
-    if deadline is None:
+    try:
+        deadline = parse_jst(end_time)
+        return now_jst() >= deadline
+    except Exception:
         return False
-
-    return now_jst() >= deadline
 
 
 def finish_meeting():
+    """
+    投票を集計し、最多票のプレイヤーを追放する。
+    同票の場合は追放しない。
+    """
     if not is_meeting_active():
-        return "会議はすでに終了しています。"
+        return "現在会議中ではありません。"
 
-    target_user_id = get_vote_result()
+    result = get_vote_result()
 
+    # 集計後に会議を終了
     stop_meeting()
 
-    if not target_user_id:
-        result_message = (
+    if not result:
+        clear_votes()
+        return (
             "🗳️ 投票結果\n\n"
             "有効な投票がありませんでした。\n"
             "誰も追放されませんでした。"
         )
 
-    elif target_user_id == "__SKIP__":
-        result_message = (
+    # player_serviceの現在の返却仕様は追放対象の表示名
+    target_name = str(result)
+
+    target = get_player_by_name(target_name)
+
+    if not target:
+        clear_votes()
+        return (
             "🗳️ 投票結果\n\n"
-            "最多得票が同数だったため、スキップになりました。\n"
+            "投票先のプレイヤーを確認できませんでした。\n"
             "誰も追放されませんでした。"
         )
 
-    else:
-        target = get_player_by_user_id(target_user_id)
+    if str(target.get("alive", "FALSE")).upper() != "TRUE":
+        clear_votes()
+        return (
+            "🗳️ 投票結果\n\n"
+            "投票先はすでに脱落しています。\n"
+            "誰も追放されませんでした。"
+        )
 
-        if not target:
-            result_message = (
-                "🗳️ 投票結果\n\n"
-                "追放対象のプレイヤーを確認できませんでした。\n"
-                "誰も追放されませんでした。"
-            )
+    role = target.get("role")
 
-        elif target["alive"] != "TRUE":
-            result_message = (
-                "🗳️ 投票結果\n\n"
-                f"{target['displayName']} はすでに死亡しています。\n"
-                "誰も追放されませんでした。"
-            )
+    if not kill_player(target_name):
+        clear_votes()
+        return (
+            "🗳️ 投票結果\n\n"
+            "追放処理に失敗しました。\n"
+            "誰も追放されませんでした。"
+        )
 
-        else:
-            role = str(target.get("role", "")).lower()
+    role_text = "アナルー"
 
-            if role not in ("imposter", "crew"):
-                result_message = (
-                    "🗳️ 投票結果\n\n"
-                    "追放対象の役職を確認できませんでした。\n"
-                    "誰も追放されませんでした。"
-                )
+    if role == "imposter":
+        role_text = "チンポスター"
 
-            else:
-                killed = kill_player_by_user_id(target_user_id)
+    clear_votes()
 
-                if not killed:
-                    result_message = (
-                        "🗳️ 投票結果\n\n"
-                        f"{target['displayName']} の追放処理に失敗しました。\n"
-                        "誰も追放されませんでした。"
-                    )
-
-                else:
-                    role_text = (
-                        "チンポスター"
-                        if role == "imposter"
-                        else "アナルー"
-                    )
-
-                    result_message = (
-                        "🗳️ 投票結果\n\n"
-                        f"{target['displayName']} が追放されました。\n\n"
-                        f"{target['displayName']} は\n"
-                        f"{role_text}でした。"
-                    )
-
-                    logger.info(
-                        "会議による追放: %s (%s)",
-                        target["displayName"],
-                        target_user_id,
-                    )
-
-    try:
-        add_game_event("会議が終了しました")
-    except Exception:
-        logger.exception("会議終了履歴の記録に失敗しました。")
-
-    if target_user_id and target_user_id != "__SKIP__":
-        target = get_player_by_user_id(target_user_id)
-
-        if target and target.get("alive") == "FALSE":
-            try:
-                add_game_event(
-                    f"{target['displayName']} が投票で追放されました"
-                )
-            except Exception:
-                logger.exception("追放履歴の記録に失敗しました。")
-
-    logger.info("会議を終了しました")
-
-    return result_message
+    return (
+        "🗳️ 投票結果\n\n"
+        f"{target_name} が追放されました。\n\n"
+        f"{target_name} は\n"
+        f"{role_text}でした。"
+    )
