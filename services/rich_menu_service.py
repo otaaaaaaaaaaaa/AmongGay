@@ -31,10 +31,11 @@ MENU_SIZE = {
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# 新しい画像ファイル
 MENU_FILES = {
-    "common": BASE_DIR / "assets" / "common.jpeg",
-    "crew": BASE_DIR / "assets" / "crew.jpeg",
-    "imposter": BASE_DIR / "assets" / "imposter.jpeg",
+    "common": BASE_DIR / "assets" / "common2.jpeg",
+    "crew": BASE_DIR / "assets" / "crew2.jpeg",
+    "imposter": BASE_DIR / "assets" / "imposter2.jpeg",
 }
 
 
@@ -50,7 +51,10 @@ def _prepare_image(path):
             f"リッチメニュー画像がありません: {path}"
         )
 
-    logger.info("リッチメニュー画像読み込み開始: %s", path)
+    logger.info(
+        "リッチメニュー画像読み込み開始: %s",
+        path
+    )
 
     try:
         with open(path, "rb") as file:
@@ -220,11 +224,11 @@ MENU_DEFINITIONS = {
         _common_areas()
     ),
     "crew": _build_menu(
-        "Among Gay クルーメニュー",
+        "Among Gay アナルーメニュー",
         _crew_areas()
     ),
     "imposter": _build_menu(
-        "Among Gay インポスターメニュー",
+        "Among Gay チンポスターメニュー",
         _imposter_areas()
     ),
 }
@@ -281,7 +285,9 @@ def create_menu(menu_type):
 def create_all_rich_menus():
     """
     未作成のメニューだけ作成する。
+
     1つ作成するごとにSupabaseへ保存する。
+    既存IDがある場合は再利用する。
     """
 
     menu_ids = get_rich_menu_ids() or {}
