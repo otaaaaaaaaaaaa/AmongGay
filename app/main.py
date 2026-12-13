@@ -195,79 +195,6 @@ def normalize_command_text(text):
     return " ".join(str(text).split()).strip()
 
 
-def get_message_text(event):
-    """
-    グループ・ルームではBOT自身へのメンションが
-    ある場合のみメッセージを取得する。
-
-    個人チャットでは従来どおり処理する。
-    """
-
-    raw_text = event.message.text
-
-    source_type = getattr(event.source, "type", None)
-
-    # 個人チャットは従来どおり
-    if source_type not in ("group", "room"):
-        return normalize_command_text(raw_text)
-
-    mention = getattr(event.message, "mention", None)
-
-    # メンション情報がない場合は無視
-    if not mention:
-        return None
-
-    mentionees = getattr(mention, "mentionees", []) or []
-
-    # BOT自身へのメンションだけ抽出
-    bot_mentions = [
-        mentionee
-        for mentionee in mentionees
-        if getattr(mentionee, "is_self", False)
-    ]
-
-    # BOTへのメンションがなければ無視
-    if not bot_mentions:
-        return None
-
-    # UTF-16のインデックスに対応して
-    # メンション部分を削除する
-    encoded = raw_text.encode("utf-16-le")
-
-    ranges = []
-
-    for mentionee in bot_mentions:
-        index = getattr(mentionee, "index", None)
-        length = getattr(mentionee, "length", None)
-
-        if index is None or length is None:
-            continue
-
-        if index < 0 or length <= 0:
-            continue
-
-        start = index * 2
-        end = (index + length) * 2
-
-        if end > len(encoded):
-            continue
-
-        ranges.append((start, end))
-
-    # 有効なメンション範囲が取得できなければ無視
-    if not ranges:
-        logger.warning("BOTメンションの範囲を取得できませんでした")
-        return None
-
-    # 後ろから削除してインデックスのずれを防ぐ
-    for start, end in sorted(ranges, reverse=True):
-        encoded = encoded[:start] + encoded[end:]
-
-    cleaned_text = encoded.decode("utf-16-le")
-
-    return normalize_command_text(cleaned_text)
-
-
 def get_player_name(user_id):
     player = get_player_by_user_id(user_id)
 
@@ -275,6 +202,108 @@ def get_player_name(user_id):
         return "不明なプレイヤー"
 
     return player.get("displayName", "不明なプレイヤー")
+
+
+# =====================================
+# メンション処理
+# =====================================
+
+def is_bot_mentioned(event):
+    """
+    グループ・ルームでBOT自身が
+    メンションされているか確認する。
+    """
+
+    source_type = getattr(event.source, "type", "")
+
+    # 個人チャットではメンション不要
+    if source_type not in ("group", "room"):
+        return True
+
+    mention = getattr(event.message, "mention", None)
+
+    if not mention:
+        return False
+
+    mentionees = getattr(mention, "mentionees", [])
+
+    for mentionee in mentionees:
+        if getattr(mentionee, "is_self", False):
+            return True
+
+    return False
+
+
+def utf16_index_to_python_index(text, index):
+    """
+    LINEのUTF-16インデックスを
+    Python文字列のインデックスに変換する。
+    """
+
+    try:
+        target = int(index)
+    except (TypeError, ValueError):
+        return 0
+
+    units = 0
+
+    for position, char in enumerate(text):
+        if units >= target:
+            return position
+
+        units += len(char.encode("utf-16-le")) // 2
+
+    return len(text)
+
+
+def remove_mentions_from_text(event):
+    """
+    メンション部分を本文から取り除く。
+    """
+
+    text = event.message.text
+
+    mention = getattr(event.message, "mention", None)
+
+    if not mention:
+        return text
+
+    mentionees = getattr(mention, "mentionees", [])
+
+    ranges = []
+
+    for mentionee in mentionees:
+        index = getattr(mentionee, "index", None)
+        length = getattr(mentionee, "length", None)
+
+        if index is None or length is None:
+            continue
+
+        try:
+            start_utf16 = int(index)
+            end_utf16 = start_utf16 + int(length)
+
+            start = utf16_index_to_python_index(
+                text,
+                start_utf16,
+            )
+
+            end = utf16_index_to_python_index(
+                text,
+                end_utf16,
+            )
+
+            if end > start:
+                ranges.append((start, end))
+
+        except (TypeError, ValueError):
+            logger.exception("メンション位置の変換エラー")
+
+    # 後ろから削除してインデックスのずれを防ぐ
+    for start, end in sorted(ranges, reverse=True):
+        text = text[:start] + " " + text[end:]
+
+    return text
 
 
 # =====================================
@@ -336,7 +365,6 @@ def start_game():
             IMPOSTER_COUNT,
         )
 
-        # ゲーム状態を初期化
         reset_game_state()
 
         set_value("groupId", group_id)
@@ -388,7 +416,7 @@ def start_game():
                 role_message,
             )
 
-            # 役職別リッチメニューへ切り替え
+            # 役職別リッチメニュー
             try:
                 switch_to_role(user_id, role)
             except Exception:
@@ -485,7 +513,6 @@ def confirm_task(reply_token, user_id, task_number):
         task_number,
     )
 
-    # complete_task は辞書を返すため success を確認する
     if not result or not result.get("success"):
         message = (
             result.get("message", "タスクを完了できませんでした。")
@@ -657,6 +684,7 @@ def process_pending_kill():
             return
 
         deadline = now_jst()
+
         from services.game_state_service import parse_jst
 
         notify_time = parse_jst(notify_at)
@@ -668,7 +696,6 @@ def process_pending_kill():
             clear_pending_kill_notification()
             return
 
-        # 保存時のキー名に合わせる
         target_id = pending.get("targetId")
         target_name = pending.get("targetDisplayName")
 
@@ -743,7 +770,6 @@ def handle_sabotage_text(reply_token, user_id, text):
         reply_text(reply_token, "インポスターのみ利用できます。")
         return True
 
-    # activate_sabotage は辞書を返す
     result = activate_sabotage(text)
 
     if not result or not result.get("success"):
@@ -780,7 +806,6 @@ def handle_resolve_sabotage(reply_token, user_id):
 
     result = resolve_sabotage()
 
-    # resolve_sabotage も辞書の success を確認する
     if not result or not result.get("success"):
         message = (
             result.get("message", "対処できませんでした。")
@@ -971,26 +996,17 @@ def handle_postback(event):
     target_id = params.get("target_id", [""])[0]
     task_number = params.get("task_number", [""])[0]
 
-    # ---------------------------------
     # 状況
-    # ---------------------------------
-
     if action == "status":
         show_status(reply_token, user_id)
         return
 
-    # ---------------------------------
     # 会議
-    # ---------------------------------
-
     if action == "meeting":
         start_meeting_process(reply_token, user_id)
         return
 
-    # ---------------------------------
     # 投票
-    # ---------------------------------
-
     if action == "vote":
         show_vote_selection(reply_token, user_id)
         return
@@ -1024,10 +1040,7 @@ def handle_postback(event):
         )
         return
 
-    # ---------------------------------
     # タスク
-    # ---------------------------------
-
     if action == "task_list":
         show_tasks(reply_token, user_id)
         return
@@ -1060,10 +1073,7 @@ def handle_postback(event):
         )
         return
 
-    # ---------------------------------
     # 殺害
-    # ---------------------------------
-
     if action == "kill":
         show_kill_selection(reply_token, user_id)
         return
@@ -1097,10 +1107,7 @@ def handle_postback(event):
         )
         return
 
-    # ---------------------------------
     # サボタージュ
-    # ---------------------------------
-
     if action == "sabotage":
         begin_sabotage(
             reply_token,
@@ -1115,10 +1122,7 @@ def handle_postback(event):
         )
         return
 
-    # ---------------------------------
     # 設定
-    # ---------------------------------
-
     if action == "settings":
         show_settings(reply_token)
         return
@@ -1135,10 +1139,7 @@ def handle_postback(event):
         show_rules(reply_token)
         return
 
-    # ---------------------------------
     # 参加・離脱
-    # ---------------------------------
-
     if action == "join":
         if game_is_running():
             reply_text(reply_token, "ゲーム中は参加できません。")
@@ -1167,10 +1168,7 @@ def handle_postback(event):
 
         return
 
-    # ---------------------------------
     # ゲーム開始・終了
-    # ---------------------------------
-
     if action == "start":
         if not is_admin(user_id):
             reply_text(reply_token, "管理者のみ実行できます。")
@@ -1194,10 +1192,7 @@ def handle_postback(event):
         reply_text(reply_token, "ゲームを終了しました。")
         return
 
-    # ---------------------------------
     # リッチメニュー切り替え
-    # ---------------------------------
-
     if action == "common_menu":
         try:
             switch_to_common(user_id)
@@ -1243,11 +1238,42 @@ def handle_message(event):
     user_id = event.source.user_id
     reply_token = event.reply_token
 
-    # メンション判定
-    text = get_message_text(event)
+    # BOTへのメンション確認
+    mentioned = is_bot_mentioned(event)
 
-    # グループ・ルームでBOTへのメンションがなければ無視
-    if text is None:
+    logger.info(
+        "メッセージ受信: source=%s user=%s mentioned=%s",
+        getattr(event.source, "type", "unknown"),
+        user_id,
+        mentioned,
+    )
+
+    # グループではBOTへのメンションが必須
+    if not mentioned:
+        logger.info(
+            "BOTへのメンションがないため無視: user=%s",
+            user_id,
+        )
+        return
+
+    # メンション部分を除去してコマンドを取得
+    text = normalize_command_text(
+        remove_mentions_from_text(event)
+    )
+
+    logger.info(
+        "コマンド処理: user=%s text=%s",
+        user_id,
+        text,
+    )
+
+    # 空文字の場合
+    if not text:
+        reply_text(
+            reply_token,
+            "ご用件を入力してください。\n"
+            "「ヘルプ」で操作方法を確認できます。",
+        )
         return
 
     # サボタージュ入力待ちを優先
@@ -1261,6 +1287,7 @@ def handle_message(event):
         if handled:
             return
 
+    # ヘルプ
     if text in ("ヘルプ", "help"):
         reply_text(
             reply_token,
@@ -1274,6 +1301,7 @@ def handle_message(event):
         )
         return
 
+    # 参加
     if text == "参加":
         if game_is_running():
             reply_text(reply_token, "ゲーム中は参加できません。")
@@ -1288,6 +1316,7 @@ def handle_message(event):
 
         return
 
+    # 離脱
     if text == "離脱":
         if game_is_running():
             reply_text(reply_token, "ゲーム中は離脱できません。")
@@ -1302,10 +1331,12 @@ def handle_message(event):
 
         return
 
+    # 設定
     if text == "設定":
         show_settings(reply_token)
         return
 
+    # ゲーム開始
     if text == "開始":
         if not is_admin(user_id):
             reply_text(reply_token, "管理者のみ実行できます。")
@@ -1315,6 +1346,7 @@ def handle_message(event):
         reply_text(reply_token, message)
         return
 
+    # ゲーム終了
     if text == "終了":
         if not is_admin(user_id):
             reply_text(reply_token, "管理者のみ実行できます。")
@@ -1329,6 +1361,7 @@ def handle_message(event):
         reply_text(reply_token, "ゲームを終了しました。")
         return
 
+    # 未対応コマンド
     reply_text(
         reply_token,
         "コマンドが認識できません。\n"
@@ -1401,7 +1434,10 @@ def on_join(event):
         if group_id:
             set_value("groupId", group_id)
 
-        logger.info("Botがグループに参加しました: %s", group_id)
+        logger.info(
+            "Botがグループに参加しました: %s",
+            group_id,
+        )
 
     except Exception:
         logger.exception("JoinEvent処理エラー")
@@ -1425,7 +1461,6 @@ async def timer_monitor():
 
                 # サボタージュ失敗
                 if sabotage_failed():
-                    # end_game 内でサボタージュ状態も停止する
                     end_game(
                         "サボタージュの制限時間を超過しました。\n"
                         "インポスター側の勝利です。"
@@ -1469,6 +1504,7 @@ async def callback(request: Request):
 
     except Exception as error:
         logger.exception("Webhook処理エラー")
+
         raise HTTPException(
             status_code=400,
             detail="Webhook error",
