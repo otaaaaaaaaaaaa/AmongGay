@@ -1,59 +1,93 @@
 import json
 import logging
-
 from datetime import datetime, timedelta, timezone
 
 from config.supabase_client import supabase
 
-
 logger = logging.getLogger(__name__)
+
+
+# =====================================
+# 基本設定
+# =====================================
 
 JST = timezone(timedelta(hours=9))
 
+MAX_GAME_EVENTS = 30
+
+KILL_NOTIFICATION_DELAY_MINUTES = 5
+
 
 # =====================================
-# 時刻処理
+# 日時処理
 # =====================================
 
 def now_jst():
+    """
+    現在時刻を日本時間で取得する。
+    """
+
     return datetime.now(JST)
 
 
 def parse_jst(value):
-    if not value:
+    """
+    日時文字列を日本時間のdatetimeに変換する。
+    """
+
+    if value is None or value == "":
         return None
 
     if isinstance(value, datetime):
-        result = value
+        dt = value
     else:
         try:
-            result = datetime.fromisoformat(
+            dt = datetime.fromisoformat(
                 str(value).replace("Z", "+00:00")
             )
         except (ValueError, TypeError):
+            logger.warning("日時の変換に失敗しました: %s", value)
             return None
 
-    if result.tzinfo is None:
-        result = result.replace(tzinfo=JST)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=JST)
 
-    return result.astimezone(JST)
+    return dt.astimezone(JST)
 
 
-def _to_iso(value):
-    if isinstance(value, datetime):
-        return value.astimezone(JST).isoformat()
+def _format_datetime(value):
+    """
+    保存用の日時文字列に変換する。
+    """
 
-    return str(value)
+    if value is None:
+        return ""
+
+    if isinstance(value, str):
+        parsed = parse_jst(value)
+        if parsed is None:
+            return value
+        value = parsed
+
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=JST)
+
+    return value.astimezone(JST).isoformat()
 
 
 # =====================================
-# 基本状態
+# ゲーム状態の基本操作
 # =====================================
 
 def get_value(key, default=None):
+    """
+    game_stateから値を取得する。
+    """
+
     try:
         result = (
-            supabase.table("game_state")
+            supabase
+            .table("game_state")
             .select("value")
             .eq("key", str(key))
             .limit(1)
@@ -63,449 +97,457 @@ def get_value(key, default=None):
         if not result.data:
             return default
 
-        return result.data[0].get("value", default)
+        value = result.data[0].get("value")
+
+        if value is None or value == "":
+            return default
+
+        return value
 
     except Exception:
         logger.exception(
-            "ゲーム状態取得エラー: %s",
+            "ゲーム状態の取得に失敗しました: %s",
             key
         )
         return default
 
 
 def set_value(key, value):
+    """
+    game_stateに値を保存する。
+    """
+
     try:
-        if isinstance(value, datetime):
-            value = _to_iso(value)
-
-        elif isinstance(value, (dict, list)):
-            value = json.dumps(
-                value,
-                ensure_ascii=False
-            )
-
-        elif value is None:
+        if value is None:
             value = ""
 
+        if not isinstance(value, str):
+            value = str(value)
+
         (
-            supabase.table("game_state")
-            .upsert(
-                {
-                    "key": str(key),
-                    "value": str(value),
-                    "updated_at": now_jst().isoformat()
-                },
-                on_conflict="key"
-            )
-            .execute()
-        )
-
-        return True
-
-    except Exception:
-        logger.exception(
-            "ゲーム状態保存エラー: %s",
-            key
-        )
-        return False
-
-
-def delete_value(key):
-    try:
-        (
-            supabase.table("game_state")
-            .delete()
-            .eq("key", str(key))
-            .execute()
-        )
-
-        return True
-
-    except Exception:
-        logger.exception(
-            "ゲーム状態削除エラー: %s",
-            key
-        )
-        return False
-
-
-# =====================================
-# 初期化
-# =====================================
-
-DEFAULT_GAME_STATE = {
-    "status": "waiting",
-    "groupId": "",
-    "totalTasks": "0",
-    "completedTasks": "0",
-    "meetingActive": "false",
-    "meetingEndTime": "",
-    "sabotageActive": "false",
-    "sabotageText": "",
-    "sabotageEndTime": "",
-    "pendingKillNotification": "",
-    "richMenuIds": "{}",
-}
-
-
-def reset_game_state():
-    """
-    ゲーム状態を初期化する。
-
-    グループIDとリッチメニューIDは保持する。
-    """
-
-    group_id = get_value("groupId", "")
-    rich_menu_ids = get_value(
-        "richMenuIds",
-        "{}"
-    )
-
-    for key, value in DEFAULT_GAME_STATE.items():
-        set_value(key, value)
-
-    set_value("groupId", group_id)
-    set_value("richMenuIds", rich_menu_ids)
-
-    return True
-
-
-# =====================================
-# タスク進捗
-# =====================================
-
-def get_total_tasks():
-    try:
-        return int(
-            get_value("totalTasks", "0")
-        )
-    except (ValueError, TypeError):
-        return 0
-
-
-def get_completed_tasks():
-    try:
-        return int(
-            get_value("completedTasks", "0")
-        )
-    except (ValueError, TypeError):
-        return 0
-
-
-def set_total_tasks(count):
-    return set_value(
-        "totalTasks",
-        max(0, int(count))
-    )
-
-
-def set_completed_tasks(count):
-    return set_value(
-        "completedTasks",
-        max(0, int(count))
-    )
-
-
-def increment_completed_tasks(amount=1):
-    current = get_completed_tasks()
-    total = get_total_tasks()
-
-    updated = min(
-        current + max(0, int(amount)),
-        total
-    )
-
-    return set_completed_tasks(updated)
-
-
-# =====================================
-# 会議
-# =====================================
-
-def start_meeting(end_time):
-    if is_meeting_active():
-        return False
-
-    if not set_value(
-        "meetingEndTime",
-        end_time
-    ):
-        return False
-
-    if not set_value(
-        "meetingActive",
-        "true"
-    ):
-        set_value("meetingEndTime", "")
-        return False
-
-    return True
-
-
-def stop_meeting():
-    set_value("meetingActive", "false")
-    set_value("meetingEndTime", "")
-
-    return True
-
-
-def is_meeting_active():
-    return (
-        str(
-            get_value(
-                "meetingActive",
-                "false"
-            )
-        ).lower() == "true"
-    )
-
-
-def get_meeting_end_time():
-    return parse_jst(
-        get_value("meetingEndTime", "")
-    )
-
-
-# =====================================
-# サボタージュ
-# =====================================
-
-def start_sabotage(text, end_time):
-    if is_sabotage_active():
-        return False
-
-    set_value("sabotageText", text)
-    set_value("sabotageEndTime", end_time)
-
-    if not set_value(
-        "sabotageActive",
-        "true"
-    ):
-        stop_sabotage()
-        return False
-
-    return True
-
-
-def stop_sabotage():
-    set_value("sabotageActive", "false")
-    set_value("sabotageText", "")
-    set_value("sabotageEndTime", "")
-
-    return True
-
-
-def is_sabotage_active():
-    return (
-        str(
-            get_value(
-                "sabotageActive",
-                "false"
-            )
-        ).lower() == "true"
-    )
-
-
-def get_sabotage_end_time():
-    return parse_jst(
-        get_value("sabotageEndTime", "")
-    )
-
-
-# =====================================
-# 脱落予約
-# =====================================
-
-def schedule_kill_notification(
-    user_id,
-    display_name,
-    killer_id,
-    delay_minutes=5
-):
-    """
-    指定時間後に脱落通知を行う予約を保存する。
-    """
-
-    if get_pending_kill_notification():
-        return False
-
-    notify_at = (
-        now_jst()
-        + timedelta(minutes=delay_minutes)
-    )
-
-    data = {
-        "userId": str(user_id),
-        "displayName": str(display_name),
-        "killerId": str(killer_id),
-        "notifyAt": notify_at.isoformat()
-    }
-
-    return set_value(
-        "pendingKillNotification",
-        data
-    )
-
-
-def get_pending_kill_notification():
-    raw = get_value(
-        "pendingKillNotification",
-        ""
-    )
-
-    if not raw:
-        return None
-
-    if isinstance(raw, dict):
-        data = raw
-    else:
-        try:
-            data = json.loads(raw)
-        except (ValueError, TypeError):
-            return None
-
-    if not isinstance(data, dict):
-        return None
-
-    notify_at = parse_jst(
-        data.get("notifyAt")
-    )
-
-    if not notify_at:
-        return None
-
-    data["notifyAt"] = notify_at
-
-    return data
-
-
-def clear_pending_kill_notification():
-    return set_value(
-        "pendingKillNotification",
-        ""
-    )
-
-
-# =====================================
-# イベント履歴
-# =====================================
-
-def add_game_event(event_type, message):
-    try:
-        result = (
-            supabase.table("game_events")
-            .insert({
-                "event_type": str(event_type),
-                "message": str(message),
-                "created_at": now_jst().isoformat()
+            supabase
+            .table("game_state")
+            .upsert({
+                "key": str(key),
+                "value": value,
+                "updated_at": now_jst().isoformat(),
             })
             .execute()
         )
 
-        return bool(result.data)
-
-    except Exception:
-        logger.exception(
-            "ゲームイベント保存エラー"
-        )
-        return False
-
-
-def get_game_events(limit=3):
-    try:
-        result = (
-            supabase.table("game_events")
-            .select("*")
-            .order(
-                "created_at",
-                desc=True
-            )
-            .limit(max(1, int(limit)))
-            .execute()
-        )
-
-        return result.data or []
-
-    except Exception:
-        logger.exception(
-            "ゲームイベント取得エラー"
-        )
-        return []
-
-
-def clear_game_events():
-    try:
-        (
-            supabase.table("game_events")
-            .delete()
-            .neq("id", -1)
-            .execute()
-        )
-
         return True
 
     except Exception:
         logger.exception(
-            "ゲームイベント初期化エラー"
+            "ゲーム状態の保存に失敗しました: %s",
+            key
         )
         return False
 
 
 # =====================================
-# リッチメニューID
+# ゲーム状態の初期化
+# =====================================
+
+def reset_game_state():
+    """
+    ゲーム開始時にゲーム関連の状態を初期化する。
+
+    リッチメニューIDは保持する。
+    """
+
+    initial_values = {
+        "status": "starting",
+        "groupId": "",
+        "totalTasks": "0",
+        "completedTasks": "0",
+
+        "meetingActive": "false",
+        "meetingEndAt": "",
+
+        "sabotageActive": "false",
+        "sabotageText": "",
+        "sabotageEndAt": "",
+
+        "pendingKillNotification": "",
+
+        "gameEvents": "[]",
+    }
+
+    success = True
+
+    for key, value in initial_values.items():
+        if not set_value(key, value):
+            success = False
+
+    logger.info("ゲーム状態を初期化しました")
+
+    return success
+
+
+# =====================================
+# 全体タスク進捗
+# =====================================
+
+def get_total_tasks():
+    """
+    全体のタスク総数を取得する。
+    """
+
+    try:
+        return max(0, int(get_value("totalTasks", "0")))
+    except (TypeError, ValueError):
+        return 0
+
+
+def get_completed_tasks():
+    """
+    全体の完了タスク数を取得する。
+    """
+
+    try:
+        return max(0, int(get_value("completedTasks", "0")))
+    except (TypeError, ValueError):
+        return 0
+
+
+def set_total_tasks(count):
+    """
+    全体のタスク総数を設定する。
+    """
+
+    try:
+        count = max(0, int(count))
+    except (TypeError, ValueError):
+        return False
+
+    return set_value("totalTasks", count)
+
+
+def set_completed_tasks(count):
+    """
+    全体の完了タスク数を設定する。
+    """
+
+    try:
+        count = max(0, int(count))
+    except (TypeError, ValueError):
+        return False
+
+    total = get_total_tasks()
+    count = min(count, total)
+
+    return set_value("completedTasks", count)
+
+
+def increment_completed_tasks():
+    """
+    全体の完了タスク数を1増やす。
+    """
+
+    completed = get_completed_tasks()
+    total = get_total_tasks()
+
+    if completed >= total:
+        return completed
+
+    completed += 1
+
+    if set_value("completedTasks", completed):
+        return completed
+
+    return get_completed_tasks()
+
+
+# =====================================
+# ゲームイベント履歴
+# =====================================
+
+def get_game_events():
+    """
+    イベント履歴を新しい順に取得する。
+    """
+
+    raw = get_value("gameEvents", "[]")
+
+    try:
+        events = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        logger.warning("イベント履歴の読み込みに失敗しました")
+        return []
+
+    if not isinstance(events, list):
+        return []
+
+    return events
+
+
+def add_game_event(message):
+    """
+    イベント履歴に追加する。
+    """
+
+    if message is None:
+        return False
+
+    events = get_game_events()
+
+    event = {
+        "message": str(message),
+        "created_at": now_jst().isoformat(),
+    }
+
+    events.insert(0, event)
+    events = events[:MAX_GAME_EVENTS]
+
+    try:
+        return set_value(
+            "gameEvents",
+            json.dumps(events, ensure_ascii=False)
+        )
+    except Exception:
+        logger.exception("イベント履歴の保存に失敗しました")
+        return False
+
+
+# =====================================
+# 会議管理
+# =====================================
+
+def start_meeting(end_time):
+    """
+    会議を開始する。
+    """
+
+    if end_time is None:
+        return False
+
+    success = set_value("meetingEndAt", _format_datetime(end_time))
+
+    if not success:
+        return False
+
+    success = set_value("meetingActive", "true")
+
+    if success:
+        logger.info("会議を開始しました")
+
+    return success
+
+
+def stop_meeting():
+    """
+    会議を終了する。
+    """
+
+    success = set_value("meetingActive", "false")
+    set_value("meetingEndAt", "")
+
+    if success:
+        logger.info("会議を終了しました")
+
+    return success
+
+
+def is_meeting_active():
+    """
+    会議中かどうかを取得する。
+    """
+
+    return str(
+        get_value("meetingActive", "false")
+    ).lower() == "true"
+
+
+def get_meeting_end_time():
+    """
+    会議終了予定時刻を取得する。
+    """
+
+    return parse_jst(
+        get_value("meetingEndAt")
+    )
+
+
+# =====================================
+# サボタージュ管理
+# =====================================
+
+def start_sabotage(text, end_time):
+    """
+    サボタージュを開始する。
+    """
+
+    if end_time is None:
+        return False
+
+    success = set_value("sabotageText", text)
+
+    if not success:
+        return False
+
+    success = set_value(
+        "sabotageEndAt",
+        _format_datetime(end_time)
+    )
+
+    if not success:
+        return False
+
+    success = set_value("sabotageActive", "true")
+
+    if success:
+        logger.info("サボタージュを開始しました")
+
+    return success
+
+
+def stop_sabotage():
+    """
+    サボタージュを解除する。
+    """
+
+    success = set_value("sabotageActive", "false")
+
+    set_value("sabotageText", "")
+    set_value("sabotageEndAt", "")
+
+    if success:
+        logger.info("サボタージュを解除しました")
+
+    return success
+
+
+def is_sabotage_active():
+    """
+    サボタージュ中かどうかを取得する。
+    """
+
+    return str(
+        get_value("sabotageActive", "false")
+    ).lower() == "true"
+
+
+# =====================================
+# 殺害通知予約
+# =====================================
+
+def schedule_kill_notification(
+    target_id,
+    target_display_name,
+    killer_id,
+):
+    """
+    殺害通知を予約する。
+
+    予約時刻から指定時間後に実行する。
+    """
+
+    now = now_jst()
+
+    notify_at = now + timedelta(
+        minutes=KILL_NOTIFICATION_DELAY_MINUTES
+    )
+
+    pending = {
+        "targetId": str(target_id),
+        "targetDisplayName": str(target_display_name),
+        "killerId": str(killer_id),
+        "notifyAt": notify_at.isoformat(),
+        "createdAt": now.isoformat(),
+    }
+
+    try:
+        success = set_value(
+            "pendingKillNotification",
+            json.dumps(pending, ensure_ascii=False)
+        )
+
+        if not success:
+            return False
+
+        logger.info(
+            "殺害通知を予約しました: %s",
+            target_display_name
+        )
+
+        return pending
+
+    except Exception:
+        logger.exception("殺害通知の予約に失敗しました")
+        return False
+
+
+def get_pending_kill_notification():
+    """
+    殺害通知の予約情報を取得する。
+    """
+
+    raw = get_value("pendingKillNotification")
+
+    if not raw:
+        return None
+
+    try:
+        pending = json.loads(raw)
+
+        if not isinstance(pending, dict):
+            return None
+
+        return pending
+
+    except (json.JSONDecodeError, TypeError):
+        logger.warning("殺害予約情報が不正です")
+        return None
+
+
+def clear_pending_kill_notification():
+    """
+    殺害通知の予約を解除する。
+    """
+
+    return set_value(
+        "pendingKillNotification",
+        ""
+    )
+
+
+# =====================================
+# リッチメニューID管理
 # =====================================
 
 def get_rich_menu_ids():
-    raw = get_value(
-        "richMenuIds",
-        "{}"
-    )
+    """
+    作成済みリッチメニューIDを取得する。
+    """
 
-    if isinstance(raw, dict):
-        return raw
+    raw = get_value("richMenuIds", "{}")
 
     try:
-        data = json.loads(raw or "{}")
+        menu_ids = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
 
-        if isinstance(data, dict):
-            return data
+    if not isinstance(menu_ids, dict):
+        return {}
 
-    except (ValueError, TypeError):
-        pass
-
-    return {}
+    return menu_ids
 
 
 def save_rich_menu_ids(menu_ids):
+    """
+    リッチメニューIDを保存する。
+    """
+
     if not isinstance(menu_ids, dict):
         return False
 
-    return set_value(
-        "richMenuIds",
-        menu_ids
-    )
+    try:
+        return set_value(
+            "richMenuIds",
+            json.dumps(menu_ids, ensure_ascii=False)
+        )
 
-
-# =====================================
-# ゲーム状態
-# =====================================
-
-def is_game_running():
-    return (
-        get_value("status", "waiting")
-        == "running"
-    )
-
-
-def set_game_running():
-    return set_value(
-        "status",
-        "running"
-    )
-
-
-def set_game_waiting():
-    return set_value(
-        "status",
-        "waiting"
-    )
+    except Exception:
+        logger.exception("リッチメニューIDの保存に失敗しました")
+        return False
