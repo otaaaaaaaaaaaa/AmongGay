@@ -1,6 +1,7 @@
+
 import io
 import logging
-import os
+from pathlib import Path
 
 from PIL import Image
 
@@ -28,10 +29,12 @@ MENU_SIZE = {
     "height": 1686,
 }
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+
 MENU_FILES = {
-    "common": "assets/common.jpeg",
-    "crew": "assets/crew.jpeg",
-    "imposter": "assets/imposter.jpeg",
+    "common": BASE_DIR / "assets" / "common.jpeg",
+    "crew": BASE_DIR / "assets" / "crew.jpeg",
+    "imposter": BASE_DIR / "assets" / "imposter.jpeg",
 }
 
 
@@ -40,36 +43,101 @@ MENU_FILES = {
 # =====================================
 
 def _prepare_image(path):
-    if not os.path.exists(path):
+    path = Path(path)
+
+    if not path.exists():
         raise FileNotFoundError(
             f"リッチメニュー画像がありません: {path}"
         )
 
-    with Image.open(path) as original:
-        image = original.convert("RGB")
-        image = image.resize(
-            (
-                MENU_SIZE["width"],
-                MENU_SIZE["height"]
-            ),
-            Image.Resampling.LANCZOS
+    logger.info("リッチメニュー画像読み込み開始: %s", path)
+
+    try:
+        with open(path, "rb") as file:
+            raw_data = file.read()
+
+        logger.info(
+            "画像ファイル情報: path=%s size=%s bytes header=%s",
+            path,
+            len(raw_data),
+            raw_data[:16].hex()
         )
 
-        output = io.BytesIO()
-        image.save(
-            output,
-            format="PNG",
-            optimize=True
+        if not raw_data:
+            raise ValueError("画像ファイルが空です")
+
+        with Image.open(io.BytesIO(raw_data)) as original:
+            logger.info(
+                "画像認識成功: format=%s size=%s mode=%s",
+                original.format,
+                original.size,
+                original.mode
+            )
+
+            original.load()
+
+            image = original.convert("RGB")
+
+            image = image.resize(
+                (
+                    MENU_SIZE["width"],
+                    MENU_SIZE["height"]
+                ),
+                Image.Resampling.LANCZOS
+            )
+
+            output = io.BytesIO()
+
+            image.save(
+                output,
+                format="PNG",
+                optimize=True
+            )
+
+            data = output.getvalue()
+
+            # PNGが1MBを超えた場合は減色して再圧縮
+            if len(data) > 1_000_000:
+                logger.warning(
+                    "PNGが1MBを超えたため減色します: %s",
+                    path
+                )
+
+                image = image.quantize(
+                    colors=256,
+                    method=Image.Quantize.MEDIANCUT
+                )
+
+                output = io.BytesIO()
+
+                image.save(
+                    output,
+                    format="PNG",
+                    optimize=True
+                )
+
+                data = output.getvalue()
+
+            if len(data) > 1_000_000:
+                raise ValueError(
+                    f"画像サイズが1MBを超えています: "
+                    f"{len(data)} bytes"
+                )
+
+            logger.info(
+                "画像変換成功: %s / %s bytes",
+                path,
+                len(data)
+            )
+
+            return data
+
+    except Exception:
+        logger.exception(
+            "リッチメニュー画像の処理に失敗: %s",
+            path
         )
-
-        data = output.getvalue()
-
-    if len(data) > 1_000_000:
-        raise ValueError(
-            f"画像サイズが1MBを超えています: {path}"
-        )
-
-    return data
+        raise
 
 
 # =====================================
@@ -92,130 +160,43 @@ def _area(x, y, width, height, action):
 
 
 def _common_areas():
-    """
-    共通メニュー
-
-    上段:
-      状況 / 会議 / 投票
-
-    下段:
-      設定 / メニュー切り替え / メニュー切り替え
-    """
-
     cell_w = 2500 // 3
     top_h = 843
 
     return [
-        _area(
-            0, 0,
-            cell_w, top_h,
-            "status"
-        ),
-        _area(
-            cell_w, 0,
-            cell_w, top_h,
-            "meeting"
-        ),
-        _area(
-            cell_w * 2, 0,
-            2500 - cell_w * 2,
-            top_h,
-            "vote"
-        ),
-        _area(
-            0, top_h,
-            cell_w, 843,
-            "settings"
-        ),
-        _area(
-            cell_w, top_h,
-            cell_w, 843,
-            "role_menu"
-        ),
-        _area(
-            cell_w * 2, top_h,
-            2500 - cell_w * 2,
-            843,
-            "role_menu"
-        ),
+        _area(0, 0, cell_w, top_h, "status"),
+        _area(cell_w, 0, cell_w, top_h, "meeting"),
+        _area(cell_w * 2, 0, 2500 - cell_w * 2, top_h, "vote"),
+
+        _area(0, top_h, cell_w, 843, "settings"),
+        _area(cell_w, top_h, cell_w, 843, "role_menu"),
+        _area(cell_w * 2, top_h, 2500 - cell_w * 2, 843, "role_menu"),
     ]
 
 
 def _crew_areas():
-    """
-    クルー専用メニュー
-
-    上段:
-      タスク / 対処完了 / タスク
-
-    下段:
-      メインメニューへ
-    """
-
     cell_w = 2500 // 3
     top_h = 843
 
     return [
-        _area(
-            0, 0,
-            cell_w, top_h,
-            "task_list"
-        ),
-        _area(
-            cell_w, 0,
-            cell_w, top_h,
-            "resolve_sabotage"
-        ),
-        _area(
-            cell_w * 2, 0,
-            2500 - cell_w * 2,
-            top_h,
-            "task_list"
-        ),
-        _area(
-            0, top_h,
-            2500, 843,
-            "common_menu"
-        ),
+        _area(0, 0, cell_w, top_h, "task_list"),
+        _area(cell_w, 0, cell_w, top_h, "resolve_sabotage"),
+        _area(cell_w * 2, 0, 2500 - cell_w * 2, top_h, "task_list"),
+
+        _area(0, top_h, 2500, 843, "common_menu"),
     ]
 
 
 def _imposter_areas():
-    """
-    インポスター専用メニュー
-
-    上段:
-      殺害 / サボタージュ / タスク
-
-    下段:
-      メインメニューへ
-    """
-
     cell_w = 2500 // 3
     top_h = 843
 
     return [
-        _area(
-            0, 0,
-            cell_w, top_h,
-            "kill"
-        ),
-        _area(
-            cell_w, 0,
-            cell_w, top_h,
-            "sabotage"
-        ),
-        _area(
-            cell_w * 2, 0,
-            2500 - cell_w * 2,
-            top_h,
-            "task_list"
-        ),
-        _area(
-            0, top_h,
-            2500, 843,
-            "common_menu"
-        ),
+        _area(0, 0, cell_w, top_h, "kill"),
+        _area(cell_w, 0, cell_w, top_h, "sabotage"),
+        _area(cell_w * 2, 0, 2500 - cell_w * 2, top_h, "task_list"),
+
+        _area(0, top_h, 2500, 843, "common_menu"),
     ]
 
 
@@ -259,8 +240,17 @@ def create_menu(menu_type):
             f"不明なメニュータイプ: {menu_type}"
         )
 
+    # 先に画像を完全に読み込む
+    image_data = _prepare_image(
+        MENU_FILES[menu_type]
+    )
+
     definition = MENU_DEFINITIONS[menu_type]
-    image_path = MENU_FILES[menu_type]
+
+    logger.info(
+        "LINEリッチメニュー作成開始: %s",
+        menu_type
+    )
 
     menu_id = create_rich_menu(definition)
 
@@ -269,11 +259,20 @@ def create_menu(menu_type):
             f"{menu_type} のリッチメニュー作成に失敗しました"
         )
 
-    image_data = _prepare_image(image_path)
+    logger.info(
+        "LINEリッチメニュー作成成功: %s / %s",
+        menu_type,
+        menu_id
+    )
 
     upload_rich_menu_image(
         menu_id,
         image_data
+    )
+
+    logger.info(
+        "リッチメニュー画像アップロード成功: %s",
+        menu_type
     )
 
     return menu_id
@@ -282,13 +281,24 @@ def create_menu(menu_type):
 def create_all_rich_menus():
     """
     未作成のメニューだけ作成する。
-    既存IDがある場合は再利用する。
+    1つ作成するごとにSupabaseへ保存する。
     """
 
-    menu_ids = get_rich_menu_ids()
+    menu_ids = get_rich_menu_ids() or {}
+
+    if not isinstance(menu_ids, dict):
+        logger.warning(
+            "richMenuIdsの形式が不正です。初期化します。"
+        )
+        menu_ids = {}
 
     for menu_type in MENU_DEFINITIONS:
+
         if menu_ids.get(menu_type):
+            logger.info(
+                "既存リッチメニューを再利用: %s",
+                menu_type
+            )
             continue
 
         logger.info(
@@ -296,11 +306,22 @@ def create_all_rich_menus():
             menu_type
         )
 
-        menu_ids[menu_type] = create_menu(
+        menu_id = create_menu(menu_type)
+
+        menu_ids[menu_type] = menu_id
+
+        # 1件ずつ保存する
+        save_rich_menu_ids(menu_ids)
+
+        logger.info(
+            "リッチメニューID保存成功: %s",
             menu_type
         )
 
-    save_rich_menu_ids(menu_ids)
+    logger.info(
+        "全リッチメニューの準備が完了しました: %s",
+        menu_ids
+    )
 
     return menu_ids
 
@@ -310,7 +331,7 @@ def create_all_rich_menus():
 # =====================================
 
 def get_menu_id(menu_type):
-    menu_ids = get_rich_menu_ids()
+    menu_ids = get_rich_menu_ids() or {}
 
     menu_id = menu_ids.get(menu_type)
 
