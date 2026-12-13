@@ -1,4 +1,3 @@
-
 import logging
 from datetime import timedelta
 
@@ -23,10 +22,6 @@ from services.player_service import (
 logger = logging.getLogger(__name__)
 
 
-# =====================================
-# 会議開始
-# =====================================
-
 def begin_meeting():
     if is_meeting_active():
         return None
@@ -36,16 +31,15 @@ def begin_meeting():
     clear_votes()
     start_meeting(end_time)
 
-    add_game_event("会議が開始されました")
+    try:
+        add_game_event("緊急会議が開始されました")
+    except Exception:
+        logger.exception("会議開始履歴の記録に失敗しました。")
 
     logger.info("会議を開始しました")
 
     return end_time
 
-
-# =====================================
-# 投票
-# =====================================
 
 def register_vote(user_id, target_user_id):
     if not is_meeting_active():
@@ -54,24 +48,29 @@ def register_vote(user_id, target_user_id):
     user_id = str(user_id)
     target_user_id = str(target_user_id)
 
-    result = set_vote(
-        user_id,
-        target_user_id
-    )
+    voter = get_player_by_user_id(user_id)
+    target = get_player_by_user_id(target_user_id)
+
+    if not voter or voter["alive"] != "TRUE":
+        return False
+
+    if not target or target["alive"] != "TRUE":
+        return False
+
+    if user_id == target_user_id:
+        return False
+
+    result = set_vote(user_id, target_user_id)
 
     if result:
         logger.info(
             "投票登録: voter=%s target=%s",
             user_id,
-            target_user_id
+            target_user_id,
         )
 
     return result
 
-
-# =====================================
-# 会議終了判定
-# =====================================
 
 def meeting_expired():
     if not is_meeting_active():
@@ -90,10 +89,6 @@ def meeting_expired():
     return now_jst() >= deadline
 
 
-# =====================================
-# 会議終了・投票結果
-# =====================================
-
 def finish_meeting():
     if not is_meeting_active():
         return "会議はすでに終了しています。"
@@ -102,82 +97,93 @@ def finish_meeting():
 
     stop_meeting()
 
-    add_game_event("会議が終了しました")
-
     if not target_user_id:
-        return (
+        result_message = (
             "🗳️ 投票結果\n\n"
             "有効な投票がありませんでした。\n"
             "誰も追放されませんでした。"
         )
 
-    if target_user_id == "__SKIP__":
-        return (
+    elif target_user_id == "__SKIP__":
+        result_message = (
             "🗳️ 投票結果\n\n"
-            "最多得票が同数だったため、"
-            "スキップになりました。\n"
+            "最多得票が同数だったため、スキップになりました。\n"
             "誰も追放されませんでした。"
         )
 
-    target = get_player_by_user_id(target_user_id)
+    else:
+        target = get_player_by_user_id(target_user_id)
 
-    if not target:
-        return (
-            "🗳️ 投票結果\n\n"
-            "追放対象のプレイヤーを"
-            "確認できませんでした。\n"
-            "誰も追放されませんでした。"
-        )
+        if not target:
+            result_message = (
+                "🗳️ 投票結果\n\n"
+                "追放対象のプレイヤーを確認できませんでした。\n"
+                "誰も追放されませんでした。"
+            )
 
-    if target["alive"] != "TRUE":
-        return (
-            "🗳️ 投票結果\n\n"
-            f"{target['displayName']} は"
-            "すでに死亡しています。\n"
-            "誰も追放されませんでした。"
-        )
+        elif target["alive"] != "TRUE":
+            result_message = (
+                "🗳️ 投票結果\n\n"
+                f"{target['displayName']} はすでに死亡しています。\n"
+                "誰も追放されませんでした。"
+            )
 
-    role = str(target.get("role", "")).lower()
+        else:
+            role = str(target.get("role", "")).lower()
 
-    if role not in ("imposter", "crew"):
-        return (
-            "🗳️ 投票結果\n\n"
-            "追放対象の役職を"
-            "確認できませんでした。\n"
-            "誰も追放されませんでした。"
-        )
+            if role not in ("imposter", "crew"):
+                result_message = (
+                    "🗳️ 投票結果\n\n"
+                    "追放対象の役職を確認できませんでした。\n"
+                    "誰も追放されませんでした。"
+                )
 
-    killed = kill_player_by_user_id(target_user_id)
+            else:
+                killed = kill_player_by_user_id(target_user_id)
 
-    if not killed:
-        return (
-            "🗳️ 投票結果\n\n"
-            f"{target['displayName']} の"
-            "追放処理に失敗しました。\n"
-            "誰も追放されませんでした。"
-        )
+                if not killed:
+                    result_message = (
+                        "🗳️ 投票結果\n\n"
+                        f"{target['displayName']} の追放処理に失敗しました。\n"
+                        "誰も追放されませんでした。"
+                    )
 
-    display_name = target["displayName"]
+                else:
+                    role_text = (
+                        "チンポスター"
+                        if role == "imposter"
+                        else "アナルー"
+                    )
 
-    role_text = (
-        "チンポスター"
-        if role == "imposter"
-        else "アナルー"
-    )
+                    result_message = (
+                        "🗳️ 投票結果\n\n"
+                        f"{target['displayName']} が追放されました。\n\n"
+                        f"{target['displayName']} は\n"
+                        f"{role_text}でした。"
+                    )
 
-    add_game_event(
-        f"{display_name} が投票によって追放されました"
-    )
+                    logger.info(
+                        "会議による追放: %s (%s)",
+                        target["displayName"],
+                        target_user_id,
+                    )
 
-    logger.info(
-        "会議による追放: %s (%s)",
-        display_name,
-        target_user_id
-    )
+    try:
+        add_game_event("会議が終了しました")
+    except Exception:
+        logger.exception("会議終了履歴の記録に失敗しました。")
 
-    return (
-        "🗳️ 投票結果\n\n"
-        f"{display_name} が追放されました。\n\n"
-        f"{display_name} は\n"
-        f"{role_text}でした。"
-    )
+    if target_user_id and target_user_id != "__SKIP__":
+        target = get_player_by_user_id(target_user_id)
+
+        if target and target.get("alive") == "FALSE":
+            try:
+                add_game_event(
+                    f"{target['displayName']} が投票で追放されました"
+                )
+            except Exception:
+                logger.exception("追放履歴の記録に失敗しました。")
+
+    logger.info("会議を終了しました")
+
+    return result_message
