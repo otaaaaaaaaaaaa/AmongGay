@@ -53,10 +53,7 @@ def _convert_player(row):
             _decode_tasks(row.get("tasks")),
             ensure_ascii=False
         ),
-        "completedTasks": row.get(
-            "completed_tasks",
-            0
-        ),
+        "completedTasks": row.get("completed_tasks", 0),
         "vote": row.get("vote")
     }
 
@@ -95,9 +92,7 @@ def get_players():
         ]
 
     except Exception:
-        logger.exception(
-            "プレイヤー一覧取得エラー"
-        )
+        logger.exception("プレイヤー一覧取得エラー")
         return []
 
 
@@ -117,16 +112,13 @@ def get_alive_players():
         ]
 
     except Exception:
-        logger.exception(
-            "生存プレイヤー取得エラー"
-        )
+        logger.exception("生存プレイヤー取得エラー")
         return []
 
 
 def get_player_by_user_id(user_id):
     try:
         row = _get_player_row(user_id)
-
         return _convert_player(row)
 
     except Exception:
@@ -153,9 +145,7 @@ def get_player_by_name(display_name):
         return _convert_player(result.data[0])
 
     except Exception:
-        logger.exception(
-            "名前によるプレイヤー取得エラー"
-        )
+        logger.exception("名前によるプレイヤー取得エラー")
         return None
 
 
@@ -227,9 +217,7 @@ def clear_players():
         return True
 
     except Exception:
-        logger.exception(
-            "プレイヤー初期化エラー"
-        )
+        logger.exception("プレイヤー初期化エラー")
         return False
 
 
@@ -246,20 +234,17 @@ def kill_player_by_user_id(user_id):
             })
             .eq("user_id", str(user_id))
             .eq("alive", True)
+            .select("*")
             .execute()
         )
 
         if not result.data:
             return False
 
-        return _convert_player(
-            result.data[0]
-        )
+        return _convert_player(result.data[0])
 
     except Exception:
-        logger.exception(
-            "プレイヤー脱落処理エラー"
-        )
+        logger.exception("プレイヤー脱落処理エラー")
         return False
 
 
@@ -306,7 +291,10 @@ def get_role_text(user_id):
         return "インポスター"
 
     if role == "crew":
-        return "クルー"
+        if player.get("alive") == "FALSE":
+            return "アナルー（中古）"
+
+        return "アナルー"
 
     return "不明"
 
@@ -316,15 +304,6 @@ def get_role_text(user_id):
 # =====================================
 
 def set_vote(voter_id, target_id):
-    """
-    投票を登録する。
-
-    ・投票者は生存者
-    ・投票対象も生存者
-    ・自分自身には投票できない
-    ・一度投票したら変更できない
-    """
-
     voter_id = str(voter_id)
     target_id = str(target_id)
 
@@ -355,15 +334,14 @@ def set_vote(voter_id, target_id):
             .eq("user_id", voter_id)
             .eq("alive", True)
             .is_("vote", "null")
+            .select("user_id")
             .execute()
         )
 
         return bool(result.data)
 
     except Exception:
-        logger.exception(
-            "投票登録エラー"
-        )
+        logger.exception("投票登録エラー")
         return False
 
 
@@ -381,17 +359,11 @@ def clear_votes():
         return True
 
     except Exception:
-        logger.exception(
-            "投票初期化エラー"
-        )
+        logger.exception("投票初期化エラー")
         return False
 
 
 def get_voted_players():
-    """
-    投票済みの生存プレイヤーを返す。
-    """
-
     try:
         result = (
             supabase.table("players")
@@ -407,24 +379,12 @@ def get_voted_players():
         ]
 
     except Exception:
-        logger.exception(
-            "投票済みプレイヤー取得エラー"
-        )
+        logger.exception("投票済みプレイヤー取得エラー")
         return []
 
 
 def get_vote_result():
-    """
-    投票結果を集計する。
-
-    戻り値:
-      target_user_id
-      votes
-      is_tie
-    """
-
     players = get_alive_players()
-
     vote_counts = {}
 
     for player in players:
