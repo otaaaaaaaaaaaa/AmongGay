@@ -1,4 +1,3 @@
-
 import json
 import logging
 import random
@@ -50,7 +49,7 @@ def get_enabled_tasks():
 
         logger.info(
             "有効タスク取得成功: %s件",
-            len(result)
+            len(result),
         )
 
         return result
@@ -66,8 +65,7 @@ def assign_tasks(count=3):
     """
     指定数のタスクをランダムに割り当てる。
 
-    指定数を確保できない場合は、
-    空リストや不足した数を返さず例外にする。
+    指定数を確保できない場合は例外にする。
     """
 
     try:
@@ -82,7 +80,7 @@ def assign_tasks(count=3):
 
     if len(tasks) < count:
         raise ValueError(
-            f"有効なタスクが不足しています。"
+            "有効なタスクが不足しています。"
             f"必要数:{count}件 / 登録数:{len(tasks)}件"
         )
 
@@ -122,11 +120,13 @@ def _decode_task_records(tasks):
         if isinstance(task, str):
             name = task
             completed = False
+            number = index
 
         elif isinstance(task, dict):
             name = str(
                 task.get("name", "不明なタスク")
             )
+
             completed = bool(
                 task.get("completed", False)
             )
@@ -140,9 +140,6 @@ def _decode_task_records(tasks):
 
         else:
             continue
-
-        if isinstance(task, str):
-            number = index
 
         result.append({
             "number": number,
@@ -211,10 +208,10 @@ def complete_task(user_id, task_number):
     """
     指定されたタスクを完了する。
 
-    アナルー:
+    クルー:
         個人進捗と全体進捗の両方を更新する。
 
-    チンポスター:
+    インポスター:
         個人進捗だけを更新する。
     """
 
@@ -223,7 +220,7 @@ def complete_task(user_id, task_number):
     except (TypeError, ValueError):
         return {
             "success": False,
-            "message": "タスク番号が不正です。"
+            "message": "タスク番号が不正です。",
         }
 
     player = get_player_by_user_id(user_id)
@@ -231,13 +228,13 @@ def complete_task(user_id, task_number):
     if not player:
         return {
             "success": False,
-            "message": "プレイヤーが見つかりません。"
+            "message": "プレイヤーが見つかりません。",
         }
 
     if not is_player_alive(user_id):
         return {
             "success": False,
-            "message": "脱落したプレイヤーはタスクを完了できません。"
+            "message": "脱落したプレイヤーはタスクを完了できません。",
         }
 
     role = player.get("role")
@@ -245,7 +242,7 @@ def complete_task(user_id, task_number):
     if role not in ("crew", "imposter"):
         return {
             "success": False,
-            "message": "プレイヤーの役職を確認できません。"
+            "message": "プレイヤーの役職を確認できません。",
         }
 
     tasks = _decode_task_records(
@@ -262,13 +259,13 @@ def complete_task(user_id, task_number):
     if target is None:
         return {
             "success": False,
-            "message": "指定されたタスクが見つかりません。"
+            "message": "指定されたタスクが見つかりません。",
         }
 
     if target["completed"]:
         return {
             "success": False,
-            "message": "このタスクはすでに完了しています。"
+            "message": "このタスクはすでに完了しています。",
         }
 
     target["completed"] = True
@@ -278,7 +275,10 @@ def complete_task(user_id, task_number):
         if task["completed"]
     )
 
-    # 個人のタスク状態をDBに保存
+    # ---------------------------------
+    # 個人タスクの状態をDBに保存
+    # ---------------------------------
+
     try:
         response = (
             supabase
@@ -289,27 +289,31 @@ def complete_task(user_id, task_number):
             })
             .eq("user_id", str(user_id))
             .eq("alive", True)
+            .select("user_id")
             .execute()
         )
 
         if not response.data:
             return {
                 "success": False,
-                "message": "タスクの保存に失敗しました。"
+                "message": "タスクの保存に失敗しました。",
             }
 
     except Exception:
         logger.exception(
             "タスク保存失敗: user_id=%s",
-            user_id
+            user_id,
         )
 
         return {
             "success": False,
-            "message": "タスクの保存中にエラーが発生しました。"
+            "message": "タスクの保存中にエラーが発生しました。",
         }
 
-    # アナルーだけ全体進捗を加算
+    # ---------------------------------
+    # クルーだけ全体進捗を加算
+    # ---------------------------------
+
     if role == "crew":
         try:
             increment_completed_tasks()
@@ -321,13 +325,23 @@ def complete_task(user_id, task_number):
 
             return {
                 "success": False,
-                "message": "全体進捗の更新に失敗しました。管理者に確認してください。"
+                "message": (
+                    "個人タスクは保存されましたが、"
+                    "全体進捗の更新に失敗しました。"
+                    "管理者に確認してください。"
+                ),
             }
+
+    # ---------------------------------
+    # イベント記録
+    # ---------------------------------
 
     try:
         add_game_event(
-            f"{player.get('displayName', 'プレイヤー')}がタスクを完了しました。"
+            "task",
+            f"{player.get('displayName', 'プレイヤー')}がタスクを完了しました。",
         )
+
     except Exception:
         logger.exception(
             "タスク完了イベントの記録に失敗しました"
@@ -363,6 +377,7 @@ def build_task_message(tasks):
 
     if not tasks:
         lines.append("タスクはありません。")
+
     else:
         for task in tasks:
             status = (
