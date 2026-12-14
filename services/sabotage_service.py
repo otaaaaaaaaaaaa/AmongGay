@@ -88,16 +88,17 @@ def activate_sabotage(text):
     try:
         start_sabotage(
             text,
-            end_time
+            end_time,
         )
 
         add_game_event(
-            f"サボタージュ発生：{text}"
+            "sabotage",
+            f"サボタージュ発生：{text}",
         )
 
         logger.info(
             "サボタージュ開始: %s",
-            text
+            text,
         )
 
         return {
@@ -135,7 +136,8 @@ def resolve_sabotage():
         stop_sabotage()
 
         add_game_event(
-            "サボタージュが解除されました。"
+            "sabotage_end",
+            "サボタージュが解除されました。",
         )
 
         logger.info("サボタージュ解除")
