@@ -6,35 +6,16 @@ from config.supabase_client import supabase
 
 logger = logging.getLogger(__name__)
 
-
-# =====================================
-# 基本設定
-# =====================================
-
 JST = timezone(timedelta(hours=9))
-
 MAX_GAME_EVENTS = 30
-
 KILL_NOTIFICATION_DELAY_MINUTES = 5
 
 
-# =====================================
-# 日時処理
-# =====================================
-
 def now_jst():
-    """
-    現在時刻を日本時間で取得する。
-    """
-
     return datetime.now(JST)
 
 
 def parse_jst(value):
-    """
-    日時文字列を日本時間のdatetimeに変換する。
-    """
-
     if value is None or value == "":
         return None
 
@@ -56,10 +37,6 @@ def parse_jst(value):
 
 
 def _format_datetime(value):
-    """
-    保存用の日時文字列に変換する。
-    """
-
     if value is None:
         return ""
 
@@ -75,19 +52,10 @@ def _format_datetime(value):
     return value.astimezone(JST).isoformat()
 
 
-# =====================================
-# ゲーム状態の基本操作
-# =====================================
-
 def get_value(key, default=None):
-    """
-    game_stateから値を取得する。
-    """
-
     try:
         result = (
-            supabase
-            .table("game_state")
+            supabase.table("game_state")
             .select("value")
             .eq("key", str(key))
             .limit(1)
@@ -113,10 +81,6 @@ def get_value(key, default=None):
 
 
 def set_value(key, value):
-    """
-    game_stateに値を保存する。
-    """
-
     try:
         if value is None:
             value = ""
@@ -125,8 +89,7 @@ def set_value(key, value):
             value = str(value)
 
         (
-            supabase
-            .table("game_state")
+            supabase.table("game_state")
             .upsert({
                 "key": str(key),
                 "value": value,
@@ -145,32 +108,18 @@ def set_value(key, value):
         return False
 
 
-# =====================================
-# ゲーム状態の初期化
-# =====================================
-
 def reset_game_state():
-    """
-    ゲーム開始時にゲーム関連の状態を初期化する。
-
-    リッチメニューIDは保持する。
-    """
-
     initial_values = {
         "status": "starting",
         "groupId": "",
         "totalTasks": "0",
         "completedTasks": "0",
-
         "meetingActive": "false",
         "meetingEndAt": "",
-
         "sabotageActive": "false",
         "sabotageText": "",
         "sabotageEndAt": "",
-
         "pendingKillNotification": "",
-
         "gameEvents": "[]",
     }
 
@@ -181,7 +130,6 @@ def reset_game_state():
             success = False
 
     logger.info("ゲーム状態を初期化しました")
-
     return success
 
 
@@ -190,10 +138,6 @@ def reset_game_state():
 # =====================================
 
 def get_total_tasks():
-    """
-    全体のタスク総数を取得する。
-    """
-
     try:
         return max(0, int(get_value("totalTasks", "0")))
     except (TypeError, ValueError):
@@ -201,10 +145,6 @@ def get_total_tasks():
 
 
 def get_completed_tasks():
-    """
-    全体の完了タスク数を取得する。
-    """
-
     try:
         return max(0, int(get_value("completedTasks", "0")))
     except (TypeError, ValueError):
@@ -212,10 +152,6 @@ def get_completed_tasks():
 
 
 def set_total_tasks(count):
-    """
-    全体のタスク総数を設定する。
-    """
-
     try:
         count = max(0, int(count))
     except (TypeError, ValueError):
@@ -225,10 +161,6 @@ def set_total_tasks(count):
 
 
 def set_completed_tasks(count):
-    """
-    全体の完了タスク数を設定する。
-    """
-
     try:
         count = max(0, int(count))
     except (TypeError, ValueError):
@@ -241,10 +173,6 @@ def set_completed_tasks(count):
 
 
 def increment_completed_tasks():
-    """
-    全体の完了タスク数を1増やす。
-    """
-
     completed = get_completed_tasks()
     total = get_total_tasks()
 
@@ -282,18 +210,12 @@ def get_game_events(limit=None):
 
     return events
 
-def clear_game_events():
-    """
-    イベント履歴を初期化する。
-    """
 
+def clear_game_events():
     return set_value("gameEvents", "[]")
 
-def add_game_event(message):
-    """
-    イベント履歴に追加する。
-    """
 
+def add_game_event(message):
     if message is None:
         return False
 
@@ -322,14 +244,13 @@ def add_game_event(message):
 # =====================================
 
 def start_meeting(end_time):
-    """
-    会議を開始する。
-    """
-
     if end_time is None:
         return False
 
-    success = set_value("meetingEndAt", _format_datetime(end_time))
+    success = set_value(
+        "meetingEndAt",
+        _format_datetime(end_time)
+    )
 
     if not success:
         return False
@@ -343,10 +264,6 @@ def start_meeting(end_time):
 
 
 def stop_meeting():
-    """
-    会議を終了する。
-    """
-
     success = set_value("meetingActive", "false")
     set_value("meetingEndAt", "")
 
@@ -357,20 +274,12 @@ def stop_meeting():
 
 
 def is_meeting_active():
-    """
-    会議中かどうかを取得する。
-    """
-
     return str(
         get_value("meetingActive", "false")
     ).lower() == "true"
 
 
 def get_meeting_end_time():
-    """
-    会議終了予定時刻を取得する。
-    """
-
     return parse_jst(
         get_value("meetingEndAt")
     )
@@ -381,24 +290,16 @@ def get_meeting_end_time():
 # =====================================
 
 def start_sabotage(text, end_time):
-    """
-    サボタージュを開始する。
-    """
-
     if end_time is None:
         return False
 
-    success = set_value("sabotageText", text)
-
-    if not success:
+    if not set_value("sabotageText", text):
         return False
 
-    success = set_value(
+    if not set_value(
         "sabotageEndAt",
         _format_datetime(end_time)
-    )
-
-    if not success:
+    ):
         return False
 
     success = set_value("sabotageActive", "true")
@@ -410,10 +311,6 @@ def start_sabotage(text, end_time):
 
 
 def stop_sabotage():
-    """
-    サボタージュを解除する。
-    """
-
     success = set_value("sabotageActive", "false")
 
     set_value("sabotageText", "")
@@ -426,17 +323,13 @@ def stop_sabotage():
 
 
 def is_sabotage_active():
-    """
-    サボタージュ中かどうかを取得する。
-    """
-
     return str(
         get_value("sabotageActive", "false")
     ).lower() == "true"
 
 
 # =====================================
-# 殺害通知予約
+# 殺害通知予約・クールタイム
 # =====================================
 
 def schedule_kill_notification(
@@ -445,10 +338,14 @@ def schedule_kill_notification(
     killer_id,
 ):
     """
-    殺害通知を予約する。
+    殺害通知を5分後に予約する。
 
-    予約時刻から指定時間後に実行する。
+    この予約が存在する間は、次の殺害を禁止する。
     """
+
+    # 既存予約がある場合は新しい予約を作らない
+    if get_pending_kill_notification():
+        return False
 
     now = now_jst()
 
@@ -474,8 +371,9 @@ def schedule_kill_notification(
             return False
 
         logger.info(
-            "殺害通知を予約しました: %s",
-            target_display_name
+            "殺害通知を予約しました: %s / 通知予定=%s",
+            target_display_name,
+            notify_at.isoformat(),
         )
 
         return pending
@@ -486,10 +384,6 @@ def schedule_kill_notification(
 
 
 def get_pending_kill_notification():
-    """
-    殺害通知の予約情報を取得する。
-    """
-
     raw = get_value("pendingKillNotification")
 
     if not raw:
@@ -509,10 +403,6 @@ def get_pending_kill_notification():
 
 
 def clear_pending_kill_notification():
-    """
-    殺害通知の予約を解除する。
-    """
-
     return set_value(
         "pendingKillNotification",
         ""
@@ -524,10 +414,6 @@ def clear_pending_kill_notification():
 # =====================================
 
 def get_rich_menu_ids():
-    """
-    作成済みリッチメニューIDを取得する。
-    """
-
     raw = get_value("richMenuIds", "{}")
 
     try:
@@ -542,10 +428,6 @@ def get_rich_menu_ids():
 
 
 def save_rich_menu_ids(menu_ids):
-    """
-    リッチメニューIDを保存する。
-    """
-
     if not isinstance(menu_ids, dict):
         return False
 
