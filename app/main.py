@@ -39,6 +39,7 @@ from services.game_state_service import (
     set_value,
     reset_game_state,
     now_jst,
+    parse_jst,
     schedule_kill_notification,
     get_pending_kill_notification,
     clear_pending_kill_notification,
@@ -164,6 +165,29 @@ def is_alive_player(user_id):
     return player.get("alive") == "TRUE"
 
 
+def can_use_tasks(player):
+    """
+    タスクを利用できるプレイヤーか判定する。
+
+    ・クルー：生死を問わず利用可能
+    ・インポスター：生存中のみ利用可能
+    """
+
+    if not player:
+        return False
+
+    role = player.get("role")
+    alive = player.get("alive") == "TRUE"
+
+    if role == "crew":
+        return True
+
+    if role == "imposter" and alive:
+        return True
+
+    return False
+
+
 def send_group_message(message):
     group_id = get_group_id()
 
@@ -208,10 +232,6 @@ def get_player_name(user_id):
 # =====================================
 
 def initialize_user_menus():
-    """
-    登録済みユーザーにリッチメニューを紐付ける。
-    """
-
     try:
         if game_is_running():
             players = get_players()
@@ -446,6 +466,13 @@ def remove_mentions_from_text(event):
 # =====================================
 
 def end_game(message):
+    """
+    ゲームを終了する。
+
+    5分後の殺害通知予約は消さない。
+    ゲーム終了後でも、予約時刻になれば通知するため。
+    """
+
     global pending_start_user_id
 
     set_value("status", "finished")
@@ -456,7 +483,6 @@ def end_game(message):
     stop_sabotage()
 
     clear_waiting_users()
-    clear_pending_kill_notification()
 
     send_group_message(
         "【ゲーム終了】\n\n" + message
@@ -482,10 +508,6 @@ def check_and_announce_win():
 # =====================================
 
 def request_game_start(reply_token, user_id):
-    """
-    ゲームを即開始せず、管理者から人数を受け取る。
-    """
-
     global pending_start_user_id
 
     if not is_admin(user_id):
@@ -540,11 +562,6 @@ def request_game_start(reply_token, user_id):
 
 
 def handle_imposter_count_input(reply_token, user_id, text):
-    """
-    管理者の人数入力を受け付ける。
-    入力者が違う場合は待機状態を維持する。
-    """
-
     global pending_start_user_id
 
     if pending_start_user_id is None:
@@ -605,16 +622,6 @@ def handle_imposter_count_input(reply_token, user_id, text):
 # =====================================
 
 def start_game(imposter_count):
-    """
-    指定された人数で役職とタスクを割り当ててゲームを開始する。
-
-    重要:
-    - DBを初期化する前に全員分のタスクを確保する。
-    - 全員分のタスクが確保できなければ開始しない。
-    - プレイヤー登録に失敗した場合は開始しない。
-    - 全体タスク数にはクルーのタスクだけを加算する。
-    """
-
     if get_value("status") in ("running", "starting"):
         return False, "すでにゲームが進行中です。"
 
@@ -637,7 +644,6 @@ def start_game(imposter_count):
         return False, "グループIDが取得できていません。"
 
     try:
-        # 役職を決定
         assigned_players = assign_roles(
             lobby_users,
             imposter_count,
@@ -668,7 +674,6 @@ def start_game(imposter_count):
 
             tasks_by_user[user_id] = tasks
 
-            # 全体タスクに加算するのはクルーだけ
             if role == "crew":
                 total_tasks += len(tasks)
 
@@ -680,7 +685,7 @@ def start_game(imposter_count):
             )
 
         # ---------------------------------
-        # ここからDBのゲーム状態を初期化
+        # DBのゲーム状態を初期化
         # ---------------------------------
 
         reset_result = reset_game_state()
@@ -733,7 +738,6 @@ def start_game(imposter_count):
                     f"プレイヤー登録に失敗しました: {user_id}"
                 )
 
-            # 保存されたタスク数も確認
             saved_tasks = get_player_tasks(user_id)
 
             if len(saved_tasks) != 3:
@@ -755,7 +759,6 @@ def start_game(imposter_count):
                 "完了タスク数の初期化に失敗しました。"
             )
 
-        # 全員の登録が終わってからゲーム開始
         if set_value("status", "running") is False:
             raise RuntimeError(
                 "ゲーム開始状態の保存に失敗しました。"
@@ -823,7 +826,6 @@ def start_game(imposter_count):
     except Exception:
         logger.exception("ゲーム開始エラー")
 
-        # 中途半端なプレイヤー情報を残さない
         try:
             clear_players()
         except Exception:
@@ -862,11 +864,13 @@ def show_tasks(reply_token, user_id):
 
     player = get_player_by_user_id(user_id)
 
-    if not player or player.get("alive") != "TRUE":
-        reply_text(reply_token, "生存しているプレイヤーのみ利用できます。")
+    if not can_use_tasks(player):
+        reply_text(
+            reply_token,
+            "このプレイヤーはタスクを利用できません。",
+        )
         return
 
-    # クルー・インポスターの両方に個人タスクを表示
     tasks = get_player_tasks(user_id)
 
     if not tasks:
@@ -880,10 +884,6 @@ def show_tasks(reply_token, user_id):
 
 
 def show_task_confirmation(reply_token, user_id, task_number):
-    """
-    タスク選択後の確認画面を表示する。
-    """
-
     if not game_is_running():
         reply_text(reply_token, "ゲーム中ではありません。")
         return
@@ -894,8 +894,11 @@ def show_task_confirmation(reply_token, user_id, task_number):
 
     player = get_player_by_user_id(user_id)
 
-    if not player or player.get("alive") != "TRUE":
-        reply_text(reply_token, "生存しているプレイヤーのみ利用できます。")
+    if not can_use_tasks(player):
+        reply_text(
+            reply_token,
+            "このプレイヤーはタスクを利用できません。",
+        )
         return
 
     tasks = get_player_tasks(user_id)
@@ -947,8 +950,11 @@ def confirm_task(reply_token, user_id, task_number):
 
     player = get_player_by_user_id(user_id)
 
-    if not player or player.get("alive") != "TRUE":
-        reply_text(reply_token, "生存しているプレイヤーのみ利用できます。")
+    if not can_use_tasks(player):
+        reply_text(
+            reply_token,
+            "このプレイヤーはタスクを利用できません。",
+        )
         return
 
     result = complete_task(
@@ -976,8 +982,6 @@ def confirm_task(reply_token, user_id, task_number):
         + f"全体タスク：{get_completed_tasks()}/{get_total_tasks()}",
     )
 
-    # インポスターの個人タスク完了では
-    # 全体進捗は増えないが、勝利条件を再確認する。
     check_and_announce_win()
 
 
@@ -1068,10 +1072,18 @@ def finish_meeting_process():
 
 
 # =====================================
-# 殺害予約
+# 殺害処理
 # =====================================
 
 def begin_kill(reply_token, user_id, target_id):
+    """
+    殺害操作を確定する。
+
+    ・確定時点で対象者を脱落させる
+    ・グループ通知は5分後
+    ・通知予約が残っている間は次の殺害を禁止
+    """
+
     if not game_is_running():
         reply_text(reply_token, "ゲーム中ではありません。")
         return
@@ -1094,9 +1106,39 @@ def begin_kill(reply_token, user_id, target_id):
         reply_text(reply_token, "対象のプレイヤーは選択できません。")
         return
 
-    if get_pending_kill_notification():
-        reply_text(reply_token, "現在、別の行動が予約されています。")
+    # 既存予約があればクールタイム中
+    pending = get_pending_kill_notification()
+
+    if pending:
+        notify_at = parse_jst(
+            pending.get("notifyAt")
+        )
+
+        if notify_at:
+            remaining = max(
+                0,
+                int((notify_at - now_jst()).total_seconds()) + 1
+            )
+
+            minutes = remaining // 60
+            seconds = remaining % 60
+
+            reply_text(
+                reply_token,
+                "現在、殺害のクールタイム中です。\n"
+                f"残り約{minutes}分{seconds}秒です。",
+            )
+        else:
+            reply_text(
+                reply_token,
+                "現在、別の行動が予約されています。",
+            )
+
         return
+
+    # ---------------------------------
+    # 5分後の通知を先に予約
+    # ---------------------------------
 
     result = schedule_kill_notification(
         target_id,
@@ -1105,17 +1147,51 @@ def begin_kill(reply_token, user_id, target_id):
     )
 
     if not result:
-        reply_text(reply_token, "行動を予約できませんでした。")
+        reply_text(
+            reply_token,
+            "行動を予約できませんでした。",
+        )
         return
+
+    # ---------------------------------
+    # 対象者を即時脱落させる
+    # ---------------------------------
+
+    killed_player = kill_player_by_user_id(target_id)
+
+    if not killed_player:
+        clear_pending_kill_notification()
+
+        reply_text(
+            reply_token,
+            "対象者の脱落処理に失敗したため、殺害を取り消しました。",
+        )
+        return
+
+    logger.info(
+        "殺害確定: killer=%s target=%s notify_at=%s",
+        user_id,
+        target_id,
+        result.get("notifyAt"),
+    )
 
     reply_text(
         reply_token,
-        "行動を受け付けました。\n"
-        "5分後に結果が通知されます。",
+        "殺害操作を受け付けました。\n"
+        "対象者は脱落しました。\n"
+        "グループへの通知は5分後に行われます。\n"
+        "次の殺害も5分後まで実行できません。",
     )
 
 
 def process_pending_kill():
+    """
+    予約時刻になったらグループに脱落通知を送る。
+
+    脱落処理自体はbegin_kill()で完了しているため、
+    ここでは二重に脱落処理を行わない。
+    """
+
     pending = get_pending_kill_notification()
 
     if not pending:
@@ -1128,17 +1204,13 @@ def process_pending_kill():
             clear_pending_kill_notification()
             return
 
-        deadline = now_jst()
-
-        from services.game_state_service import parse_jst
-
         notify_time = parse_jst(notify_at)
 
-        if not notify_time or deadline < notify_time:
+        if not notify_time:
+            clear_pending_kill_notification()
             return
 
-        if not game_is_running():
-            clear_pending_kill_notification()
+        if now_jst() < notify_time:
             return
 
         target_id = pending.get("targetId")
@@ -1150,26 +1222,41 @@ def process_pending_kill():
 
         target = get_player_by_user_id(target_id)
 
-        if not target or target.get("alive") != "TRUE":
+        if not target:
             clear_pending_kill_notification()
             return
 
-        killed_player = kill_player_by_user_id(target_id)
+        if target.get("alive") == "TRUE":
+            logger.error(
+                "通知予約対象が生存状態です。通知のみ実行します: %s",
+                target_id,
+            )
 
-        clear_pending_kill_notification()
-
-        if not killed_player:
-            return
-
-        send_group_message(
+        # 通知に成功した場合のみ予約を解除する
+        sent = send_group_message(
             "【プレイヤー脱落】\n\n"
             f"{target_name or target.get('displayName', 'プレイヤー')}が脱落しました。",
         )
 
-        check_and_announce_win()
+        if not sent:
+            logger.warning(
+                "脱落通知の送信に失敗しました。次回の監視で再試行します。"
+            )
+            return
+
+        clear_pending_kill_notification()
+
+        logger.info(
+            "殺害通知送信完了: target=%s",
+            target_id,
+        )
+
+        # ゲーム進行中の場合だけ勝利判定
+        if game_is_running():
+            check_and_announce_win()
 
     except Exception:
-        logger.exception("殺害予約処理エラー")
+        logger.exception("殺害通知処理エラー")
 
 
 # =====================================
@@ -1402,8 +1489,33 @@ def show_kill_selection(reply_token, user_id):
         reply_text(reply_token, "インポスターのみ利用できます。")
         return
 
-    if get_pending_kill_notification():
-        reply_text(reply_token, "現在、別の行動が予約されています。")
+    pending = get_pending_kill_notification()
+
+    if pending:
+        notify_at = parse_jst(
+            pending.get("notifyAt")
+        )
+
+        if notify_at:
+            remaining = max(
+                0,
+                int((notify_at - now_jst()).total_seconds()) + 1
+            )
+
+            minutes = remaining // 60
+            seconds = remaining % 60
+
+            reply_text(
+                reply_token,
+                "現在、殺害のクールタイム中です。\n"
+                f"残り約{minutes}分{seconds}秒です。",
+            )
+        else:
+            reply_text(
+                reply_token,
+                "現在、別の行動が予約されています。",
+            )
+
         return
 
     targets = [
@@ -1516,6 +1628,17 @@ def handle_postback(event):
     if action == "kill_select":
         if not game_is_running() or not is_imposter(user_id):
             reply_text(reply_token, "この操作はできません。")
+            return
+
+        if is_meeting_active():
+            reply_text(reply_token, "会議中は利用できません。")
+            return
+
+        if get_pending_kill_notification():
+            reply_text(
+                reply_token,
+                "現在、殺害のクールタイム中です。",
+            )
             return
 
         target = get_player_by_user_id(target_id)
@@ -1679,7 +1802,6 @@ def handle_message(event, destination=None):
         mentioned,
     )
 
-    # グループではBOTへのメンションが必須
     if not mentioned:
         logger.info(
             "BOTへのメンションがないため無視: user=%s",
@@ -1799,7 +1921,6 @@ def handle_message(event, destination=None):
         reply_text(reply_token, "ゲームを終了しました。")
         return
 
-    # 未対応コマンド
     reply_text(
         reply_token,
         "コマンドが認識できません。\n"
@@ -1904,12 +2025,13 @@ def on_join(event):
 async def timer_monitor():
     while True:
         try:
+            # 殺害通知はゲーム終了後でも処理する
+            process_pending_kill()
+
             if game_is_running():
 
                 if meeting_expired():
                     finish_meeting_process()
-
-                process_pending_kill()
 
                 if sabotage_failed():
                     end_game(
