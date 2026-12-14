@@ -121,7 +121,6 @@ app = FastAPI()
 timer_task = None
 
 # 開始時のインポスター人数入力待ち
-# 同時に複数の管理者が開始処理を進めないようにする
 pending_start_user_id = None
 
 
@@ -493,7 +492,7 @@ def request_game_start(reply_token, user_id):
         reply_text(reply_token, "管理者のみ実行できます。")
         return
 
-    if game_is_running():
+    if get_value("status") in ("running", "starting"):
         reply_text(reply_token, "すでにゲームが進行中です。")
         return
 
@@ -608,9 +607,15 @@ def handle_imposter_count_input(reply_token, user_id, text):
 def start_game(imposter_count):
     """
     指定された人数で役職とタスクを割り当ててゲームを開始する。
+
+    重要:
+    - DBを初期化する前に全員分のタスクを確保する。
+    - 全員分のタスクが確保できなければ開始しない。
+    - プレイヤー登録に失敗した場合は開始しない。
+    - 全体タスク数にはクルーのタスクだけを加算する。
     """
 
-    if game_is_running():
+    if get_value("status") in ("running", "starting"):
         return False, "すでにゲームが進行中です。"
 
     lobby_users = get_lobby_users()
@@ -632,46 +637,133 @@ def start_game(imposter_count):
         return False, "グループIDが取得できていません。"
 
     try:
+        # 役職を決定
         assigned_players = assign_roles(
             lobby_users,
             imposter_count,
         )
 
-        reset_game_state()
+        if len(assigned_players) != len(lobby_users):
+            raise RuntimeError(
+                "役職の割り当て人数が一致しません。"
+            )
 
-        set_value("groupId", group_id)
-        set_value("status", "starting")
+        # ---------------------------------
+        # 全員分のタスクを先に確保
+        # ---------------------------------
 
-        clear_players()
-        clear_waiting_users()
-        clear_game_events()
-        clear_pending_kill_notification()
-
+        tasks_by_user = {}
         total_tasks = 0
 
-        # 全プレイヤーに3つずつタスクを割り当てる。
-        # 全体タスク数に加算するのはクルーの分だけ。
         for player in assigned_players:
-            user_id = player["userId"]
-            display_name = player["displayName"]
+            user_id = str(player["userId"])
             role = player["role"]
 
             tasks = assign_tasks(3)
 
+            if len(tasks) != 3:
+                raise RuntimeError(
+                    f"{user_id} のタスクが3件確保できませんでした。"
+                )
+
+            tasks_by_user[user_id] = tasks
+
+            # 全体タスクに加算するのはクルーだけ
             if role == "crew":
                 total_tasks += len(tasks)
 
-            add_player(
+        crew_count = len(assigned_players) - imposter_count
+
+        if total_tasks != crew_count * 3:
+            raise RuntimeError(
+                "全体タスク数の計算に失敗しました。"
+            )
+
+        # ---------------------------------
+        # ここからDBのゲーム状態を初期化
+        # ---------------------------------
+
+        reset_result = reset_game_state()
+
+        if reset_result is False:
+            raise RuntimeError(
+                "ゲーム状態の初期化に失敗しました。"
+            )
+
+        if set_value("groupId", group_id) is False:
+            raise RuntimeError(
+                "グループIDの保存に失敗しました。"
+            )
+
+        if set_value("status", "starting") is False:
+            raise RuntimeError(
+                "ゲーム開始状態の保存に失敗しました。"
+            )
+
+        clear_result = clear_players()
+
+        if clear_result is False:
+            raise RuntimeError(
+                "プレイヤー情報の初期化に失敗しました。"
+            )
+
+        clear_waiting_users()
+        clear_game_events()
+        clear_pending_kill_notification()
+
+        # ---------------------------------
+        # 全プレイヤーをDBに登録
+        # ---------------------------------
+
+        for player in assigned_players:
+            user_id = str(player["userId"])
+            display_name = player["displayName"]
+            role = player["role"]
+            tasks = tasks_by_user[user_id]
+
+            result = add_player(
                 user_id,
                 display_name,
                 role,
                 tasks,
             )
 
-        set_value("totalTasks", str(total_tasks))
-        set_value("completedTasks", "0")
+            if not result:
+                raise RuntimeError(
+                    f"プレイヤー登録に失敗しました: {user_id}"
+                )
 
-        set_value("status", "running")
+            # 保存されたタスク数も確認
+            saved_tasks = get_player_tasks(user_id)
+
+            if len(saved_tasks) != 3:
+                raise RuntimeError(
+                    f"プレイヤーのタスク保存を確認できません: {user_id}"
+                )
+
+        # ---------------------------------
+        # 全体タスク数を保存
+        # ---------------------------------
+
+        if set_value("totalTasks", str(total_tasks)) is False:
+            raise RuntimeError(
+                "全体タスク数の保存に失敗しました。"
+            )
+
+        if set_value("completedTasks", "0") is False:
+            raise RuntimeError(
+                "完了タスク数の初期化に失敗しました。"
+            )
+
+        # 全員の登録が終わってからゲーム開始
+        if set_value("status", "running") is False:
+            raise RuntimeError(
+                "ゲーム開始状態の保存に失敗しました。"
+            )
+
+        # ---------------------------------
+        # 個別通知・リッチメニュー設定
+        # ---------------------------------
 
         for player in assigned_players:
             user_id = player["userId"]
@@ -689,13 +781,13 @@ def start_game(imposter_count):
 
             try:
                 switch_to_role(user_id, role)
+
             except Exception:
                 logger.exception(
                     "リッチメニュー切り替えエラー: %s",
                     user_id,
                 )
 
-            # クルー・チンポスターの両方に個人タスクを送信
             tasks = get_player_tasks(user_id)
 
             if tasks:
@@ -706,7 +798,9 @@ def start_game(imposter_count):
                     task_message,
                 )
 
-        crew_count = len(assigned_players) - imposter_count
+        # ---------------------------------
+        # グループに開始通知
+        # ---------------------------------
 
         send_group_message(
             "【ゲーム開始】\n\n"
@@ -729,9 +823,28 @@ def start_game(imposter_count):
     except Exception:
         logger.exception("ゲーム開始エラー")
 
-        set_value("status", "waiting")
+        # 中途半端なプレイヤー情報を残さない
+        try:
+            clear_players()
+        except Exception:
+            logger.exception(
+                "ゲーム開始失敗後のプレイヤー初期化エラー"
+            )
 
-        return False, "ゲーム開始中にエラーが発生しました。"
+        try:
+            set_value("totalTasks", "0")
+            set_value("completedTasks", "0")
+            set_value("status", "waiting")
+        except Exception:
+            logger.exception(
+                "ゲーム開始失敗後の状態復旧エラー"
+            )
+
+        return (
+            False,
+            "ゲーム開始中にエラーが発生しました。\n"
+            "タスク登録数やRenderのログを確認してください。",
+        )
 
 
 # =====================================
@@ -753,7 +866,7 @@ def show_tasks(reply_token, user_id):
         reply_text(reply_token, "生存しているプレイヤーのみ利用できます。")
         return
 
-    # チンポスターにも個人タスクを表示する
+    # クルー・インポスターの両方に個人タスクを表示
     tasks = get_player_tasks(user_id)
 
     if not tasks:
@@ -763,6 +876,63 @@ def show_tasks(reply_token, user_id):
     reply_flex(
         reply_token,
         build_task_list(tasks),
+    )
+
+
+def show_task_confirmation(reply_token, user_id, task_number):
+    """
+    タスク選択後の確認画面を表示する。
+    """
+
+    if not game_is_running():
+        reply_text(reply_token, "ゲーム中ではありません。")
+        return
+
+    if is_meeting_active():
+        reply_text(reply_token, "会議中はタスクを確認できません。")
+        return
+
+    player = get_player_by_user_id(user_id)
+
+    if not player or player.get("alive") != "TRUE":
+        reply_text(reply_token, "生存しているプレイヤーのみ利用できます。")
+        return
+
+    tasks = get_player_tasks(user_id)
+
+    if not tasks:
+        reply_text(reply_token, "現在、タスクはありません。")
+        return
+
+    try:
+        task_number = int(task_number)
+    except (TypeError, ValueError):
+        reply_text(reply_token, "タスク番号が不正です。")
+        return
+
+    target = next(
+        (
+            task
+            for task in tasks
+            if task["number"] == task_number
+        ),
+        None,
+    )
+
+    if target is None:
+        reply_text(reply_token, "指定されたタスクが見つかりません。")
+        return
+
+    if target["completed"]:
+        reply_text(reply_token, "このタスクはすでに完了しています。")
+        return
+
+    reply_flex(
+        reply_token,
+        build_task_confirmation(
+            tasks,
+            task_number,
+        ),
     )
 
 
@@ -781,8 +951,6 @@ def confirm_task(reply_token, user_id, task_number):
         reply_text(reply_token, "生存しているプレイヤーのみ利用できます。")
         return
 
-    # チンポスターも自分のタスクを完了できる。
-    # 全体進捗への加算はtask_service側でクルーだけに限定する。
     result = complete_task(
         user_id,
         task_number,
@@ -808,6 +976,8 @@ def confirm_task(reply_token, user_id, task_number):
         + f"全体タスク：{get_completed_tasks()}/{get_total_tasks()}",
     )
 
+    # インポスターの個人タスク完了では
+    # 全体進捗は増えないが、勝利条件を再確認する。
     check_and_announce_win()
 
 
@@ -1320,14 +1490,10 @@ def handle_postback(event):
             reply_text(reply_token, "タスク番号が不正です。")
             return
 
-        tasks = get_player_tasks(user_id)
-
-        reply_flex(
+        show_task_confirmation(
             reply_token,
-            build_task_confirmation(
-                tasks,
-                int(task_number),
-            ),
+            user_id,
+            int(task_number),
         )
         return
 
