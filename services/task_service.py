@@ -4,10 +4,7 @@ import random
 
 from config.supabase_client import supabase
 
-from services.player_service import (
-    get_player_by_user_id,
-    is_player_alive,
-)
+from services.player_service import get_player_by_user_id
 
 from services.game_state_service import (
     get_total_tasks,
@@ -24,10 +21,6 @@ logger = logging.getLogger(__name__)
 # =====================================
 
 def get_enabled_tasks():
-    """
-    Supabaseから有効なタスクを取得する。
-    """
-
     try:
         response = (
             supabase
@@ -38,7 +31,6 @@ def get_enabled_tasks():
         )
 
         tasks = response.data or []
-
         result = []
 
         for task in tasks:
@@ -55,19 +47,11 @@ def get_enabled_tasks():
         return result
 
     except Exception:
-        logger.exception(
-            "有効タスクの取得に失敗しました"
-        )
+        logger.exception("有効タスクの取得に失敗しました")
         raise
 
 
 def assign_tasks(count=3):
-    """
-    指定数のタスクをランダムに割り当てる。
-
-    指定数を確保できない場合は例外にする。
-    """
-
     try:
         count = int(count)
     except (TypeError, ValueError):
@@ -92,10 +76,6 @@ def assign_tasks(count=3):
 # =====================================
 
 def _decode_task_records(tasks):
-    """
-    DBに保存されたタスクを統一形式に変換する。
-    """
-
     if tasks is None:
         return []
 
@@ -103,9 +83,7 @@ def _decode_task_records(tasks):
         try:
             tasks = json.loads(tasks)
         except (TypeError, ValueError):
-            logger.exception(
-                "タスクデータのJSON解析に失敗しました"
-            )
+            logger.exception("タスクデータのJSON解析に失敗しました")
             return []
 
     if isinstance(tasks, dict):
@@ -151,10 +129,6 @@ def _decode_task_records(tasks):
 
 
 def encode_tasks(tasks):
-    """
-    DB保存用の形式に変換する。
-    """
-
     return {
         "items": _decode_task_records(tasks)
     }
@@ -165,10 +139,6 @@ def encode_tasks(tasks):
 # =====================================
 
 def get_player_tasks(user_id):
-    """
-    プレイヤー個人のタスク一覧を取得する。
-    """
-
     player = get_player_by_user_id(user_id)
 
     if not player:
@@ -180,10 +150,6 @@ def get_player_tasks(user_id):
 
 
 def get_task_progress(user_id):
-    """
-    個人のタスク進捗を取得する。
-    """
-
     tasks = get_player_tasks(user_id)
 
     completed = sum(
@@ -206,13 +172,13 @@ def get_task_progress(user_id):
 
 def complete_task(user_id, task_number):
     """
-    指定されたタスクを完了する。
-
     クルー:
+        生死にかかわらずタスクを完了できる。
         個人進捗と全体進捗の両方を更新する。
 
     インポスター:
-        個人進捗だけを更新する。
+        生存中のみ個人タスクを完了できる。
+        全体進捗には加算しない。
     """
 
     try:
@@ -231,18 +197,21 @@ def complete_task(user_id, task_number):
             "message": "プレイヤーが見つかりません。",
         }
 
-    if not is_player_alive(user_id):
-        return {
-            "success": False,
-            "message": "脱落したプレイヤーはタスクを完了できません。",
-        }
-
     role = player.get("role")
+    alive = player.get("alive") == "TRUE"
 
     if role not in ("crew", "imposter"):
         return {
             "success": False,
             "message": "プレイヤーの役職を確認できません。",
+        }
+
+    # 死亡したインポスターは禁止
+    # 死亡したクルーは許可
+    if role == "imposter" and not alive:
+        return {
+            "success": False,
+            "message": "脱落したインポスターはタスクを完了できません。",
         }
 
     tasks = _decode_task_records(
@@ -288,7 +257,8 @@ def complete_task(user_id, task_number):
                 "completed_tasks": completed_count,
             })
             .eq("user_id", str(user_id))
-            .eq("alive", True)
+            .eq("alive", alive)
+            .eq("role", role)
             .select("user_id")
             .execute()
         )
@@ -338,14 +308,11 @@ def complete_task(user_id, task_number):
 
     try:
         add_game_event(
-            "task",
-            f"{player.get('displayName', 'プレイヤー')}がタスクを完了しました。",
+            f"{player.get('displayName', 'プレイヤー')}がタスクを完了しました。"
         )
 
     except Exception:
-        logger.exception(
-            "タスク完了イベントの記録に失敗しました"
-        )
+        logger.exception("タスク完了イベントの記録に失敗しました")
 
     global_total = get_total_tasks()
     global_completed = get_completed_tasks()
@@ -367,10 +334,6 @@ def complete_task(user_id, task_number):
 # =====================================
 
 def build_task_message(tasks):
-    """
-    タスク一覧と進捗をテキスト形式で作成する。
-    """
-
     tasks = _decode_task_records(tasks)
 
     lines = ["【あなたのタスク】"]
