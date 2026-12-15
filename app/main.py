@@ -107,9 +107,6 @@ from services.rich_menu_service import (
     create_all_rich_menus,
     switch_to_common,
     switch_to_role,
-    is_rich_menu_enabled,
-    pause_all_user_menus,
-    resume_all_user_menus,
 )
 
 
@@ -235,10 +232,6 @@ def get_player_name(user_id):
 # =====================================
 
 def initialize_user_menus():
-    if not is_rich_menu_enabled():
-        logger.info("リッチメニュー停止中のため起動時の再紐付けをスキップします")
-        return
-
     try:
         if game_is_running():
             players = get_players()
@@ -1856,62 +1849,6 @@ def handle_message(event, destination=None):
         if handled:
             return
 
-    # リッチメニュー管理（管理者専用）
-    if text == "リッチメニュー停止":
-        if not is_admin(user_id):
-            reply_text(reply_token, "管理者のみ実行できます。")
-            return
-
-        result = pause_all_user_menus()
-        if result.get("success"):
-            reply_text(
-                reply_token,
-                "リッチメニューを一時停止しました。\n"
-                f"解除したユーザー数：{result.get('unlinked', 0)}人\n"
-                "メニュー本体・画像・設定は削除していません。\n"
-                "再開する場合は「リッチメニュー再開」と送信してください。",
-            )
-        else:
-            reply_text(
-                reply_token,
-                "停止処理は一部完了しましたが、失敗したユーザーがいます。\n"
-                f"解除成功：{result.get('unlinked', 0)}人\n"
-                f"失敗：{result.get('failed', 0)}人\n"
-                "Renderのログを確認してください。",
-            )
-        return
-
-    if text == "リッチメニュー再開":
-        if not is_admin(user_id):
-            reply_text(reply_token, "管理者のみ実行できます。")
-            return
-
-        result = resume_all_user_menus()
-        if result.get("success"):
-            reply_text(
-                reply_token,
-                "リッチメニューを再開しました。\n"
-                f"再設定したユーザー数：{result.get('linked', 0)}人",
-            )
-        else:
-            reply_text(
-                reply_token,
-                "再開処理は一部完了しましたが、失敗したユーザーがいます。\n"
-                f"再設定成功：{result.get('linked', 0)}人\n"
-                f"失敗：{result.get('failed', 0)}人\n"
-                "Renderのログを確認してください。",
-            )
-        return
-
-    if text == "リッチメニュー状態":
-        if not is_admin(user_id):
-            reply_text(reply_token, "管理者のみ実行できます。")
-            return
-
-        status_text = "停止中" if not is_rich_menu_enabled() else "有効"
-        reply_text(reply_token, f"現在のリッチメニュー：{status_text}")
-        return
-
     # ヘルプ
     if text in ("ヘルプ", "help"):
         reply_text(
@@ -2041,11 +1978,12 @@ def on_follow(event):
         )
 
         try:
-            linked = switch_to_common(user_id)
-            if linked is not False:
-                logger.info("友だち追加時のメニュー紐付け成功: %s", user_id)
-            else:
-                logger.info("リッチメニュー停止中のため友だち追加時の紐付けをスキップ: %s", user_id)
+            switch_to_common(user_id)
+
+            logger.info(
+                "友だち追加時のメニュー紐付け成功: %s",
+                user_id,
+            )
 
         except Exception:
             logger.exception(
