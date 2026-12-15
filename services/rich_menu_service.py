@@ -15,12 +15,7 @@ from config.line_client import (
 from services.game_state_service import (
     get_rich_menu_ids,
     save_rich_menu_ids,
-    get_value,
-    set_value,
 )
-
-from services.user_service import get_all_users
-from services.player_service import get_players
 
 logger = logging.getLogger(__name__)
 
@@ -355,93 +350,10 @@ def get_menu_id(menu_type):
 
 
 # =====================================
-# リッチメニューの一時停止・再開
-# =====================================
-
-def is_rich_menu_enabled():
-    """未設定の既存環境は従来どおり有効として扱う。"""
-    return str(
-        get_value("richMenusEnabled", "true")
-    ).lower() != "false"
-
-
-def pause_all_user_menus():
-    """全ユーザーの紐付けだけを解除し、メニュー本体は保持する。"""
-    if not set_value("richMenusEnabled", "false"):
-        return {"success": False, "unlinked": 0, "failed": 0}
-
-    unlinked = 0
-    failed = []
-
-    for user in get_all_users():
-        user_id = user.get("user_id") or user.get("userId")
-        if not user_id:
-            continue
-
-        try:
-            unlink_user_menu(user_id)
-            unlinked += 1
-        except Exception:
-            logger.exception("リッチメニュー停止エラー: %s", user_id)
-            failed.append(str(user_id))
-
-    return {
-        "success": len(failed) == 0,
-        "unlinked": unlinked,
-        "failed": len(failed),
-    }
-
-
-def resume_all_user_menus():
-    """現在のゲーム状態に応じて、全ユーザーのメニューを再設定する。"""
-    if not set_value("richMenusEnabled", "true"):
-        return {"success": False, "linked": 0, "failed": 0}
-
-    linked = 0
-    failed = []
-
-    if get_value("status") == "running":
-        for player in get_players():
-            user_id = player.get("userId")
-            role = player.get("role")
-            if not user_id or role not in ("crew", "imposter"):
-                continue
-
-            try:
-                switch_to_role(user_id, role)
-                linked += 1
-            except Exception:
-                logger.exception("リッチメニュー再開エラー: %s", user_id)
-                failed.append(str(user_id))
-    else:
-        for user in get_all_users():
-            user_id = user.get("user_id") or user.get("userId")
-            if not user_id:
-                continue
-
-            try:
-                switch_to_common(user_id)
-                linked += 1
-            except Exception:
-                logger.exception("リッチメニュー再開エラー: %s", user_id)
-                failed.append(str(user_id))
-
-    return {
-        "success": len(failed) == 0,
-        "linked": linked,
-        "failed": len(failed),
-    }
-
-
-# =====================================
 # ユーザーのメニュー切り替え
 # =====================================
 
 def switch_user_menu(user_id, menu_type):
-    if not is_rich_menu_enabled():
-        logger.info("リッチメニュー停止中のため紐付けをスキップ: %s", user_id)
-        return False
-
     menu_id = get_menu_id(menu_type)
 
     return link_rich_menu(
